@@ -1,8 +1,8 @@
-# dsh-pet-roam bundle patch.
-# Standalone minimal roaming pet: one plugin row, no embedded or external dsh-pet.
+# dsh-desk-kid bundle patch.
+# 谁家小孩 (dsh-desk-kid): standalone desktop-kid plugin; one row, no embedded dsh-pet.
 - insert:
-    - id: dsh-pet-roam
-      name: 'dsh-pet-roam'
+    - id: dsh-desk-kid
+      name: 'dsh-desk-kid'
       config:
         enabled: true
         desktopEnabled: true

@@ -42,7 +42,7 @@ test('makeLogger keeps receiver binding and never throws', () => {
 });
 
 test('standalone apply boots without dsh-pet and serves /status and /display', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-host-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-host-'));
   const previousHome = process.env.DSH_HOME;
   const previousDesktop = process.env.DSH_PET_ROAM_DESKTOP;
   process.env.DSH_HOME = home;
@@ -78,16 +78,16 @@ test('standalone apply boots without dsh-pet and serves /status and /display', a
   try {
     apply(ctx, { pairingPort: 57341, tailnetImport: false, probeIntervalMs: 60000 });
     const deadline = Date.now() + 3000;
-    while (!calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-pet-roam] ready')) && Date.now() < deadline) {
+    while (!calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-desk-kid] ready')) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 50));
     }
-    const ready = calls.find(([lvl, m]) => lvl === 'info' && m.includes('[dsh-pet-roam] ready'));
+    const ready = calls.find(([lvl, m]) => lvl === 'info' && m.includes('[dsh-desk-kid] ready'));
     assert.ok(ready, `expected ready log, got: ${JSON.stringify(calls)}`);
     assert.match(ready[1], /pets=main/);
     assert.equal(routes.length, 1);
-    assert.equal(routes[0].path, '/dsh-pet-roam');
+    assert.equal(routes[0].path, '/dsh-desk-kid');
 
-    const boot = JSON.parse(readFileSync(join(home, 'dsh-pet-roam', 'boot.json'), 'utf8'));
+    const boot = JSON.parse(readFileSync(join(home, 'dsh-desk-kid', 'boot.json'), 'utf8'));
     assert.equal(boot.ok, true);
     assert.deepEqual(boot.pets, ['main']);
     assert.ok(boot.httpPort > 0);
@@ -99,7 +99,7 @@ test('standalone apply boots without dsh-pet and serves /status and /display', a
         writeHead(status) { this.status = status; this.headersSent = true; },
         end(text) { this.text = text; },
       };
-      routes[0].handler({ url: '/dsh-pet-roam' + path, method: 'GET' }, res);
+      routes[0].handler({ url: '/dsh-desk-kid' + path, method: 'GET' }, res);
       const until = Date.now() + 1000;
       while (res.text === undefined && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
       return { status: res.status, body: JSON.parse(res.text) };
@@ -129,7 +129,7 @@ test('standalone apply boots without dsh-pet and serves /status and /display', a
         writeHead(status, headers) { this.status = status; this.headers = headers || {}; this.headersSent = true; },
         end(data) { this.data = data; },
       };
-      routes[0].handler({ url: '/dsh-pet-roam/asset/' + name, method: 'GET', headers: range ? { range } : {} }, res);
+      routes[0].handler({ url: '/dsh-desk-kid/asset/' + name, method: 'GET', headers: range ? { range } : {} }, res);
       const until = Date.now() + 1000;
       while (res.status === undefined && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
       return res;

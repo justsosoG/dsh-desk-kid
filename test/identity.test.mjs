@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { IdentityStore, derivePairKey, systemDeviceName } from '../lib/identity.js';
 
 test('pairing code is single-use and derives matching keys', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pet-roam-id-'));
+  const dir = mkdtempSync(join(tmpdir(), 'desk-kid-id-'));
   try {
     const a = new IdentityStore(join(dir, 'a.json'));
     const code = a.startPairing(Date.now(), 600000);
@@ -25,7 +25,7 @@ test('pairing code is single-use and derives matching keys', () => {
 });
 
 test('peer upsert deduplicates addresses and persists travel log', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pet-roam-id-'));
+  const dir = mkdtempSync(join(tmpdir(), 'desk-kid-id-'));
   try {
     const file = join(dir, 'state.json');
     const a = new IdentityStore(file);
@@ -55,7 +55,7 @@ test('peer upsert deduplicates addresses and persists travel log', () => {
 });
 
 test('legacy companion state is migrated once: device identity and paired neighbors survive, default pet is seeded', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pet-roam-id-'));
+  const dir = mkdtempSync(join(tmpdir(), 'desk-kid-id-'));
   try {
     const legacy = join(dir, 'legacy.json');
     writeFileSync(legacy, JSON.stringify({
@@ -81,7 +81,7 @@ test('legacy companion state is migrated once: device identity and paired neighb
 });
 
 test('hostname placeholder bogon is replaced by the real computer name; keys and switches persist', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pet-roam-id-'));
+  const dir = mkdtempSync(join(tmpdir(), 'desk-kid-id-'));
   try {
     const file = join(dir, 'state.json');
     // Old state: only the reverse-DNS placeholder as device name, no X25519 keys, no switches.

@@ -11,7 +11,7 @@ import { randomNonce, signMessage } from '../lib/crypto.js';
 import { broadcastTargets } from '../lib/discovery.js';
 
 test('auto reply uses the LLM content-block shape and replies in the background', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-chat-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-chat-'));
   const received = [];
   const peerServer = createServer((req, res) => {
     const chunks = [];

@@ -1,6 +1,6 @@
 /**
  * Mini DSH host for end-to-end tests: real HTTP server carrying the plugin's
- * control route, plus the real standalone dsh-pet-roam plugin loaded via apply().
+ * control route, plus the real standalone dsh-desk-kid plugin loaded via apply().
  * No dsh-pet mock exists: the plugin owns its minimal pet store.
  */
 import { createServer } from 'node:http';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { apply } from '../../index.js';
 
 const config = JSON.parse(process.env.ROAM_TEST_CONFIG_JSON || '{}');
-const stateFile = join(process.env.DSH_HOME, 'dsh-pet-roam', 'state.json');
+const stateFile = join(process.env.DSH_HOME, 'dsh-desk-kid', 'state.json');
 const pluginRoutes = [];
 const disposers = [];
 const logLines = [];
@@ -39,8 +39,8 @@ const server = createServer((req, res) => {
       return send(res, 500, { error: String(error?.message || error) });
     }
   }
-  if (url.pathname.startsWith('/dsh-pet-roam')) {
-    const route = pluginRoutes.find((r) => r.path === '/dsh-pet-roam');
+  if (url.pathname.startsWith('/dsh-desk-kid')) {
+    const route = pluginRoutes.find((r) => r.path === '/dsh-desk-kid');
     if (!route) return send(res, 404, { ok: false, reason: 'plugin-route-missing' });
     return route.handler(req, res);
   }
@@ -86,10 +86,10 @@ const ctx = {
 apply(ctx, { ...config, tailnetImport: false });
 // Wait until the plugin has booted.
 const deadline = Date.now() + 5000;
-while (!calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-pet-roam] ready')) && Date.now() < deadline) {
+while (!calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-desk-kid] ready')) && Date.now() < deadline) {
   await new Promise((r) => setTimeout(r, 30));
 }
-const ready = calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-pet-roam] ready'));
+const ready = calls.some(([lvl, m]) => lvl === 'info' && m.includes('[dsh-desk-kid] ready'));
 process.stdout.write(`RUNNER_READY ${JSON.stringify({ origin, ready, calls: logLines })}\n`);
 
 function shutdown() {

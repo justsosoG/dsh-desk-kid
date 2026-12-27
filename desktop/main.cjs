@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Minimal Electron desktop helper for dsh-pet-roam.
+ * Minimal Electron desktop helper for dsh-desk-kid.
  * One transparent, always-on-top, click-through-with-hit-test window per pet
  * (local pet + visiting guests). Windows can be dragged across the whole
  * desktop and remember their positions. It only renders/idles and polls the
@@ -11,10 +11,10 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
-const LOCAL_URL = process.env.DSH_PET_ROAM_LOCAL_URL || '';
-const LOCAL_TOKEN = process.env.DSH_PET_ROAM_LOCAL_TOKEN || '';
-const POSITION_FILE = process.env.DSH_PET_ROAM_WINDOW_FILE || '';
-const LOG_FILE = process.env.DSH_PET_ROAM_HELPER_LOG || '';
+const LOCAL_URL = process.env.DSH_DESK_KID_LOCAL_URL || '';
+const LOCAL_TOKEN = process.env.DSH_DESK_KID_LOCAL_TOKEN || '';
+const POSITION_FILE = process.env.DSH_DESK_KID_WINDOW_FILE || '';
+const LOG_FILE = process.env.DSH_DESK_KID_HELPER_LOG || '';
 const ACTIONS_DIR = path.join(__dirname, '..', 'assets', 'actions');
 let ACTIONS = null;
 try {
@@ -36,7 +36,7 @@ const GAME_ITEMS = [['rock', '✊ 石头'], ['scissors', '✌️ 剪刀'], ['pap
 async function localAction(path, body) {
   const res = await fetch(`${LOCAL_URL}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-dsh-pet-roam-token': LOCAL_TOKEN },
+    headers: { 'content-type': 'application/json', 'x-dsh-desk-kid-token': LOCAL_TOKEN },
     body: JSON.stringify(body || {}),
   });
   let json = null;
@@ -80,7 +80,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-app.setName('dsh-pet-roam-desktop');
+app.setName('dsh-desk-kid-desktop');
 if (app.dock) {
   try { app.dock.hide(); } catch { /* ignore */ }
 }
@@ -248,7 +248,7 @@ function applyState(state) {
 
 async function pollHost() {
   try {
-    const res = await fetch(`${LOCAL_URL}/local/display`, { headers: { 'x-dsh-pet-roam-token': LOCAL_TOKEN } });
+    const res = await fetch(`${LOCAL_URL}/local/display`, { headers: { 'x-dsh-desk-kid-token': LOCAL_TOKEN } });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const state = await res.json();
     if (!state || state.ok === false) throw new Error('bad display payload');

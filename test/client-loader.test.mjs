@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 
-test('client module registers the pet overlay and 桌宠串门 settings section', async () => {
+test('client module registers the pet overlay and 谁家小孩 settings section', async () => {
   const loaded = [];
   globalThis.window = { __ModuleLoader__: { load(def) { loaded.push(def); } } };
   await import('../client.js?standalone-test=1');
-  assert.deepEqual(loaded.map((l) => l.id), ['dsh-pet-roam'], 'single standalone factory, no embedded dsh-pet');
+  assert.deepEqual(loaded.map((l) => l.id), ['dsh-desk-kid'], 'single standalone factory, no embedded dsh-pet');
   const loadedDef = loaded[0];
   assert.equal(typeof loadedDef.factory, 'function');
   const reactStub = {
@@ -22,7 +22,7 @@ test('client module registers the pet overlay and 桌宠串门 settings section'
     if (name === 'react/jsx-runtime') return { jsx() { return null; } };
     throw new Error('unexpected require ' + name);
   });
-  assert.equal(mod.name, 'dsh-pet-roam');
+  assert.equal(mod.name, 'dsh-desk-kid');
   assert.deepEqual(mod.inject, ['slots', 'layout']);
   const registered = [];
   const ctx = {
@@ -43,24 +43,24 @@ test('client module registers the pet overlay and 桌宠串门 settings section'
   const overlay = registered.find((r) => r.options.name === 'shell.overlay');
   const settings = registered.find((r) => r.options.name === 'settings.section');
   assert.ok(overlay, 'floating pet overlay must be registered');
-  assert.equal(overlay.options.id, 'pet-roam');
+  assert.equal(overlay.options.id, 'desk-kid');
   assert.equal(typeof overlay.component, 'function');
   assert.ok(settings, 'settings section must be registered');
-  assert.equal(settings.options.id, 'pet-roam');
-  assert.equal(settings.options.label(), '桌宠串门');
+  assert.equal(settings.options.id, 'desk-kid');
+  assert.equal(settings.options.label(), '谁家小孩');
   assert.equal(typeof settings.component, 'function');
-  const journal = registered.find((r) => r.options.name === 'settings.section' && r.options.id === 'pet-roam-journal');
-  assert.ok(journal, '旅行手账 settings section must be registered');
-  assert.equal(journal.options.label(), '旅行手账');
+  const journal = registered.find((r) => r.options.name === 'settings.section' && r.options.id === 'desk-kid-journal');
+  assert.ok(journal, '成长手账 settings section must be registered');
+  assert.equal(journal.options.label(), '成长手账');
   assert.equal(typeof journal.component, 'function');
   // Kid chat is a central panel (opened like a session), with a sidebar tile.
   const main = registered.find((r) => r.options.name === 'main');
   assert.ok(main, 'kid chat must register a central main panel');
-  assert.equal(main.options.key, 'pet-roam-kid');
+  assert.equal(main.options.key, 'desk-kid-chat');
   assert.equal(typeof main.component, 'function');
   const tile = registered.find((r) => r.options.name === 'sidebar.panellist');
   assert.ok(tile, 'kid chat must add a sidebar panel-list tile');
-  assert.equal(tile.options.id, 'pet-roam-kid');
+  assert.equal(tile.options.id, 'desk-kid-chat');
   assert.equal(tile.options.label(), '跟孩子聊天');
   const home = registered.find((r) => r.options.name === 'sidebar.session.action');
   assert.ok(home, 'sidebar action row must be registered');
@@ -113,7 +113,7 @@ test('native desktop helper renders original animations in transparent always-on
   assert.match(main, /requestSingleInstanceLock/);
   assert.match(main, /const W = 462;/);
   assert.match(main, /local\/display/);
-  assert.match(main, /x-dsh-pet-roam-token/);
+  assert.match(main, /x-dsh-desk-kid-token/);
   assert.match(main, /POSITION_FILE/);
   assert.match(main, /label: '出去玩'/);
   assert.match(main, /local\/roam/);
@@ -213,7 +213,7 @@ test('settings expose auto-roam, DND, work linkage, journal and friendship badge
   assert.match(settings, /自动放风/);
   assert.match(settings, /勿扰 \/ 专注模式/);
   assert.match(settings, /跟随 DSH 工作状态做动作/);
-  assert.match(settings, /旅行手账/);
+  assert.match(settings, /成长手账/);
   assert.match(settings, /好感/);
   assert.match(settings, /api\('\/journal'\)/);
   assert.match(settings, /petName/);
@@ -222,7 +222,7 @@ test('settings expose auto-roam, DND, work linkage, journal and friendship badge
   assert.match(settings, /willReadFrequently/);
   assert.match(settings, /data\[i \+ 3\] = 0/);
   assert.match(settings, /const PET_BASE_W = 300;/);
-  assert.match(settings, /pet-roam-journal/);
+  assert.match(settings, /desk-kid-journal/);
   const renderer = readFileSync(new URL('../desktop/renderer.js', import.meta.url), 'utf8');
   assert.match(renderer, /WORK_ANIMS/);
   assert.match(renderer, /睡觉-循环\.webm/);
@@ -249,7 +249,7 @@ test('conversation uses configured DSH model and exposes 聊两句 entry points'
 test('personality, model selection and owner portrait settings are wired end to end', () => {
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  assert.match(client, /大肥鱼设定/);
+  assert.match(client, /崽的设定/);
   assert.match(client, /家长画像/);
   assert.match(client, /保存人格与模型/);
   assert.match(client, /立即总结/);

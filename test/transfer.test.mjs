@@ -8,7 +8,7 @@ import { createTransfer, guestIdOf } from '../lib/transfer.js';
 import { normalizeConfig } from '../lib/config.js';
 
 test('one built-in pet: snapshot carries only the pet profile, host shows it as a guest and greets', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-home-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-home-'));
   try {
     const src = new IdentityStore(join(home, 'src.json'));
     const dst = new IdentityStore(join(home, 'dst.json'));
@@ -58,7 +58,7 @@ test('one built-in pet: snapshot carries only the pet profile, host shows it as 
 });
 
 test('invalid or oversized bundles are rejected atomically', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-home-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-home-'));
   try {
     const dst = new IdentityStore(join(home, 'dst.json'));
     const cfg = normalizeConfig({ maxBundleBytes: 65536 });
@@ -80,7 +80,7 @@ test('invalid or oversized bundles are rejected atomically', async () => {
 });
 
 test('pet held away at source is hidden until recall; default pet fields are sanitized', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-home-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-home-'));
   try {
     const src = new IdentityStore(join(home, 'src.json'));
     src.state.outgoingVisits.m1 = { peerInstanceId: 'p', peerName: '阿鲸家', petIds: ['main'], guestIds: ['g'], startedAt: Date.now() };
@@ -106,7 +106,7 @@ test('pet held away at source is hidden until recall; default pet fields are san
 });
 
 test('living room: multiple neighbors can stay at once; recall one keeps the others', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-home-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-home-'));
   try {
     const dst = new IdentityStore(join(home, 'dst.json'));
     const cfg = normalizeConfig({});

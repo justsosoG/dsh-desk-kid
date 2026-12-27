@@ -43,7 +43,7 @@ test('feeding bumps affection; friendship scores map to titles and keep counters
   assert.equal(friendshipTitle(5), '熟客');
   assert.equal(friendshipTitle(20), '常客');
   assert.equal(friendshipTitle(50), '老铁');
-  const dir = mkdtempSync(join(tmpdir(), 'pet-roam-feat-'));
+  const dir = mkdtempSync(join(tmpdir(), 'desk-kid-feat-'));
   try {
     const store = new IdentityStore(join(dir, 'state.json'));
     assert.equal(store.state.petStats.affection, 0);

@@ -37,7 +37,7 @@ async function post(url, body) {
 }
 
 test('a visit is refused when the host has nobody home, and the guest returns', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-hostaway-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-hostaway-'));
   const a = makeNode(home, 'Mac-A');
   const b = makeNode(home, 'Mac-B');
   try {
@@ -85,7 +85,7 @@ test('a visit is refused when the host has nobody home, and the guest returns', 
 });
 
 test('two standalone nodes: pair, send two pets, greet via bubble, chat and recall', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'pet-roam-e2e-'));
+  const home = mkdtempSync(join(tmpdir(), 'desk-kid-e2e-'));
   const a = makeNode(home, 'Mac-A', { id: 'second', name: '小肥鱼', kind: 'cat', color: '#ffb4c8' });
   const b = makeNode(home, 'Mac-B');
   try {
@@ -97,7 +97,7 @@ test('two standalone nodes: pair, send two pets, greet via bubble, chat and reca
     // Loopback helper endpoint is token-protected and read-only.
     const noToken = await fetch(`http://${addrA}/local/display`);
     assert.equal(noToken.status, 401);
-    const badMethod = await fetch(`http://${addrA}/local/display`, { headers: { 'x-dsh-pet-roam-token': 'helper-secret' } });
+    const badMethod = await fetch(`http://${addrA}/local/display`, { headers: { 'x-dsh-desk-kid-token': 'helper-secret' } });
     assert.equal(badMethod.status, 200);
     const helperView = await badMethod.json();
     assert.equal(helperView.ok, true);
@@ -107,7 +107,7 @@ test('two standalone nodes: pair, send two pets, greet via bubble, chat and reca
     assert.equal(visitNoToken.ok, false);
     const visit = await fetch(`http://${addrA}/local/roam`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-pet-roam-token': 'helper-secret' },
+      headers: { 'content-type': 'application/json', 'x-dsh-desk-kid-token': 'helper-secret' },
       body: JSON.stringify({ instanceId: 'peer-1' }),
     });
     assert.equal(visit.status, 200);

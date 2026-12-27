@@ -1,20 +1,20 @@
 /**
- * dsh-pet-roam - browser half (standalone, no dsh-pet runtime).
+ * dsh-desk-kid - browser half (standalone, no dsh-pet runtime).
  * 1) A draggable floating pet overlay (one built-in pet + visiting guests).
  * 2) A "桌宠串门" settings section: local name, two consent switches,
  *    automatically discovered neighbors, rename, pick one to visit, recall.
- * All data comes from the host's /dsh-pet-roam endpoints.
+ * All data comes from the host's /dsh-desk-kid endpoints.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-pet-roam',
+  id: 'dsh-desk-kid',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
     const { useState, useEffect, useRef, useCallback } = React;
 
-    const API = '/dsh-pet-roam';
+    const API = '/dsh-desk-kid';
     const FONT = 'inherit';
-    const POSITIONS_KEY = 'dsh-pet-roam:positions:v2';
+    const POSITIONS_KEY = 'dsh-desk-kid:positions:v2';
     // Smaller in-page fallback base; scaled by the same petSize setting as the
     // native desktop window (462 = original dsh-pet width, fallback is 300px).
     const PET_BASE_W = 300;
@@ -160,7 +160,9 @@ window.__ModuleLoader__.load({
 
     function loadPositions() {
       try {
-        const raw = window.localStorage.getItem(POSITIONS_KEY);
+        let raw = window.localStorage.getItem(POSITIONS_KEY);
+        // Fall back to the pre-rename key so saved pet positions survive the id change.
+        if (!raw) raw = window.localStorage.getItem('dsh-pet-roam:positions:v2');
         const parsed = raw ? JSON.parse(raw) : {};
         return parsed && typeof parsed === 'object' ? parsed : {};
       } catch {
@@ -708,7 +710,7 @@ window.__ModuleLoader__.load({
       const selfCard = h('div', { style: S.card },
         h('div', { style: S.row },
           h('div', { style: S.nameRow },
-            h('span', { style: S.subTitle }, '本机'),
+            h('span', { style: S.subTitle }, '这个家'),
             h('span', { style: S.name }, data.self.deviceName),
             data.self.customName ? h('span', { style: S.muted }, '电脑名：' + data.self.systemName) : null),
           editingSelf ? null : h('button', {
@@ -757,7 +759,7 @@ window.__ModuleLoader__.load({
         : '还没总结过';
       const personaCard = h('div', { style: S.card },
         h('div', { style: S.row },
-          h('span', { style: S.subTitle }, '大肥鱼设定'),
+          h('span', { style: S.subTitle }, '崽的设定'),
           h('span', { style: S.muted }, '聊天用：' + (data.modelInfo && data.modelInfo.available
             ? data.modelInfo.provider + '/' + data.modelInfo.model
             : '当前没有可用模型'))),
@@ -849,7 +851,7 @@ window.__ModuleLoader__.load({
           h('span', { style: { minWidth: '54px', textAlign: 'center', fontVariantNumeric: 'tabular-nums' } }, (policy[key] || min) + ' ' + unit),
           stepBtn('＋', key, step, min, max, busy === 'policy:' + key || (Number(policy[key]) || min) >= max)));
       const switchesCard = h('div', { style: S.card },
-        h('div', { style: S.subTitle }, '串门开关'),
+        h('div', { style: S.subTitle }, '日常与串门'),
         policyRow('allowOutgoing', '允许到别人家串门', '开启后，本机桌宠可以去邻居家；关闭后它只留在家里。'),
         policyRow('allowIncoming', '允许别人来我们家串门', '开启后，邻居可以把桌宠送到本机做客；关闭后不再接待新访客。'),
         h('div', { style: { height: '1px', background: 'var(--dsw-alias-border-primary, rgba(128,128,128,.22))' } }),
@@ -865,7 +867,7 @@ window.__ModuleLoader__.load({
         ? h('div', { style: S.card }, h('div', { style: S.nameRow }, h('span', { style: S.name }, '有客人在家'), h('span', { style: S.badgeOn }, data.incoming.from + ' 的 ' + data.incoming.petCount + ' 只桌宠')))
         : null;
       const outgoingCard = outgoing.length
-        ? h('div', { style: S.card }, h('div', { style: S.subTitle }, '正在串门'),
+        ? h('div', { style: S.card }, h('div', { style: S.subTitle }, '在外面玩'),
             ...outgoing.map((v) => {
               const btn = h('button', { style: S.btn, disabled: busy === 'recall:' + v.migrationId, onClick: () => recall(v) }, '召回');
               return h('div', { key: v.migrationId, style: S.row },
@@ -936,16 +938,16 @@ window.__ModuleLoader__.load({
 
       const neighborCard = h('div', { style: S.card },
         h('div', { style: S.row },
-          h('span', { style: S.subTitle }, '我的邻居'),
+          h('span', { style: S.subTitle }, '邻居家'),
           h('span', { style: S.muted }, neighbors.length ? '点「去 TA 家串门」选择一家' : '等待发现邻居')),
         h('div', { style: S.muted }, '同一 Wi-Fi 下也装了本插件的电脑会自动出现在这里，不需要配对码。'),
         h('div', { style: S.muted }, 'Token 消耗按邻居统计；总量与上一次在「旅行手账」里看。'),
         neighbors.length === 0
-          ? h('div', { style: S.muted }, '还没有发现邻居：请确认另一台机器也安装并启用了 dsh-pet-roam，且两台机器在同一局域网。')
+          ? h('div', { style: S.muted }, '还没有发现邻居：请确认另一台机器也安装并启用了 dsh-desk-kid，且两台机器在同一局域网。')
           : neighbors.map(renderNeighbor));
 
       const header = h('div', { style: S.header },
-        h('h2', { style: S.title }, '桌宠串门'),
+        h('h2', { style: S.title }, '谁家小孩'),
         h('span', { style: S.badgeGo }, '共 ' + data.total + ' 位邻居 · ' + data.onlineCount + ' 位在线'));
 
       return h('div', { style: S.root },
@@ -996,7 +998,7 @@ window.__ModuleLoader__.load({
       };
       const entries = (data.entries || []).filter((e) => info[e.kind]);
       return h('div', { style: S.root },
-        h('div', { style: S.header }, h('h2', { style: S.title }, '旅行手账'), h('span', { style: S.badgeGo }, '串门足迹与明信片')),
+        h('div', { style: S.header }, h('h2', { style: S.title }, '成长手账'), h('span', { style: S.badgeGo }, '串门足迹与明信片')),
         h('div', { style: S.muted }, '每次出门、做客、回家、收到礼物和猜拳都会自动记成一页手账。'),
         h('div', { style: { display: 'flex', gap: '10px', flexWrap: 'wrap' } },
           statCard('出门次数', stats.totalTrips || 0, stats.firstTripAt ? '第一次：' + fmt(stats.firstTripAt) : '还没出过远门'),
@@ -1022,7 +1024,7 @@ window.__ModuleLoader__.load({
     }
 
     // Kid-chat is opened as a main-area panel (like a session), driven by ctx.layout.
-    const PANEL_ID = 'pet-roam-kid';
+    const PANEL_ID = 'desk-kid-chat';
     let layoutRef = null;
 
     // ---- sidebar action row: (别老待在家里 / 叫孩子回家吃饭) + (跟孩子聊天) ----
@@ -1249,13 +1251,13 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      name: 'dsh-pet-roam',
+      name: 'dsh-desk-kid',
       inject: ['slots', 'layout'],
       apply(ctx) {
         layoutRef = ctx.layout;
         ctx.slots.inject('shell.overlay', function* () {
           yield ctx.slots.register(
-            { name: 'shell.overlay', id: 'pet-roam', order: 999 },
+            { name: 'shell.overlay', id: 'desk-kid', order: 999 },
             PetOverlay,
           );
         });
@@ -1271,17 +1273,17 @@ window.__ModuleLoader__.load({
         });
         ctx.slots.inject('settings.section', function* () {
           yield ctx.slots.register(
-            { name: 'settings.section', id: 'pet-roam', order: 31, label: () => '桌宠串门' },
+            { name: 'settings.section', id: 'desk-kid', order: 31, label: () => '谁家小孩' },
             RoamSettings,
           );
           yield ctx.slots.register(
-            { name: 'settings.section', id: 'pet-roam-journal', order: 32, label: () => '旅行手账' },
+            { name: 'settings.section', id: 'desk-kid-journal', order: 32, label: () => '成长手账' },
             JournalSettings,
           );
         });
         ctx.slots.inject('sidebar.session.action', function* () {
           yield ctx.slots.register(
-            { name: 'sidebar.session.action', id: 'pet-roam-home', order: 10 },
+            { name: 'sidebar.session.action', id: 'desk-kid-home', order: 10 },
             PetHomeAction,
           );
         });

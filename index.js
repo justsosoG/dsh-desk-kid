@@ -1,5 +1,5 @@
 /**
- * dsh-pet-roam - Host half.
+ * dsh-desk-kid - Host half.
  *
  * Standalone, minimal desktop pet with LAN roaming only: one built-in pet per
  * machine, automatic LAN discovery, neighbor naming, visit consent switches,
@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
-import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle } from './lib/identity.js';
+import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir } from './lib/identity.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
@@ -23,7 +23,7 @@ import { createChat } from './lib/chat.js';
 import { collectOwnerMessages, summarizeOwnerPortrait } from './lib/portrait.js';
 import { createRoamServer } from './lib/server.js';
 
-export const name = 'dsh-pet-roam';
+export const name = 'dsh-desk-kid';
 export const inject = ['webServer'];
 
 // Original dsh-pet visuals (unmodified webm files, see assets/NOTICE.md).
@@ -52,7 +52,7 @@ try {
 /** Locate the Electron runtime used for the native transparent desktop-pet window. */
 function resolveElectronBinary() {
   const candidates = [];
-  if (process.env.DSH_PET_ROAM_ELECTRON) candidates.push(process.env.DSH_PET_ROAM_ELECTRON);
+  if (process.env.DSH_DESK_KID_ELECTRON) candidates.push(process.env.DSH_DESK_KID_ELECTRON);
   const dshHome = resolveDshHome();
   if (process.platform === 'darwin') candidates.push(join(dshHome, 'electron', 'Electron.app', 'Contents', 'MacOS', 'Electron'));
   else if (process.platform === 'win32') {
@@ -198,11 +198,13 @@ export function apply(ctx, config) {
   const cfg = normalizeConfig(config);
   const log = makeLogger(ctx);
   if (!cfg.enabled) {
-    log('info', '[dsh-pet-roam] disabled by config');
+    log('info', '[dsh-desk-kid] disabled by config');
     return;
   }
 
   // Read the previous companion state once (device id + paired neighbors) when the new file is absent.
+  // One-time data migration from the previous package id (dsh-pet-roam → dsh-desk-kid).
+  migrateLegacyDataDir();
   const identity = new IdentityStore(stateFilePath(), legacyStateFilePath());
   const localIds = () => identity.availableLocalPets().map((p) => p.id);
   let discovery;
@@ -271,7 +273,7 @@ export function apply(ctx, config) {
           } catch { /* ignore teardown */ }
         };
       } catch (error) {
-        log('warn', `[dsh-pet-roam] work listener ${event} unavailable: ${error?.message || error}`);
+        log('warn', `[dsh-desk-kid] work listener ${event} unavailable: ${error?.message || error}`);
         return () => {};
       }
     };
@@ -366,7 +368,7 @@ export function apply(ctx, config) {
         lastActivityAt = Date.now();
         return await sendVisit(payload?.instanceId, payload?.petIds);
       } catch (error) {
-        log('warn', `[dsh-pet-roam] local visit failed: ${error?.message || error}`);
+        log('warn', `[dsh-desk-kid] local visit failed: ${error?.message || error}`);
         return { ok: false, reason: 'internal-error' };
       }
     },
@@ -400,7 +402,7 @@ export function apply(ctx, config) {
         lastActivityAt = Date.now();
         return result;
       } catch (error) {
-        log('warn', `[dsh-pet-roam] local game failed: ${error?.message || error}`);
+        log('warn', `[dsh-desk-kid] local game failed: ${error?.message || error}`);
         return { ok: false, reason: 'internal-error' };
       }
     },
@@ -410,7 +412,7 @@ export function apply(ctx, config) {
         lastActivityAt = Date.now();
         return result;
       } catch (error) {
-        log('warn', `[dsh-pet-roam] local chat failed: ${error?.message || error}`);
+        log('warn', `[dsh-desk-kid] local chat failed: ${error?.message || error}`);
         return { ok: false, reason: 'internal-error' };
       }
     },
@@ -660,7 +662,7 @@ export function apply(ctx, config) {
       noteUsage(r);
       if (!r.ok && r.reason === 'task-specific') {
         // The first draft named concrete products/tasks; rewrite as traits only.
-        log('warn', '[dsh-pet-roam] portrait mentioned concrete tasks; retrying as personality only');
+        log('warn', '[dsh-desk-kid] portrait mentioned concrete tasks; retrying as personality only');
         r = await summarizeOwnerPortrait({
           llm, provider: info.provider, model: info.model, messages,
           parentTitle: identity.state.parentTitle || '家长', memory: identity.kidMemoryDigest(24),
@@ -669,12 +671,12 @@ export function apply(ctx, config) {
         noteUsage(r);
       }
       if (!r.ok) {
-        log('warn', `[dsh-pet-roam] portrait summarize failed: ${r.reason}`);
+        log('warn', `[dsh-desk-kid] portrait summarize failed: ${r.reason}`);
         return { ok: false, reason: r.reason, message: '总结失败：' + r.reason };
       }
       const newest = Math.max(...messages.map((m) => m.time || 0));
       const saved = identity.setPortraitResult(r.text, newest);
-      log('info', `[dsh-pet-roam] owner portrait updated from ${messages.length} messages (${info.provider}/${info.model})`);
+      log('info', `[dsh-desk-kid] owner portrait updated from ${messages.length} messages (${info.provider}/${info.model})`);
       return { ok: true, text: saved.text, updatedAt: saved.updatedAt, summarizedThrough: saved.summarizedThrough, messageCount: messages.length, model: info.provider + '/' + info.model };
     } finally {
       portraitBusy = false;
@@ -689,7 +691,7 @@ export function apply(ctx, config) {
       if (Date.now() - (Number(p.updatedAt) || 0) < every) return;
       await summarizePortraitNow({ manual: false });
     } catch (error) {
-      log('warn', `[dsh-pet-roam] portrait tick failed: ${error?.message || error}`);
+      log('warn', `[dsh-desk-kid] portrait tick failed: ${error?.message || error}`);
     }
   }
 
@@ -714,7 +716,7 @@ export function apply(ctx, config) {
             if (hostGone && !due) identity.addReturnNote(visit.peerName || '邻居', '对方家的孩子不在家，先回来了');
           }
         } catch (error) {
-          log('warn', `[dsh-pet-roam] auto return failed: ${error?.message || error}`);
+          log('warn', `[dsh-desk-kid] auto return failed: ${error?.message || error}`);
         } finally {
           autoTickBusy = false;
         }
@@ -736,10 +738,10 @@ export function apply(ctx, config) {
       const result = await sendVisit(peer.instanceId, undefined, { auto: true });
       if (result?.ok) {
         lastActivityAt = Date.now();
-        log('info', `[dsh-pet-roam] auto roam -> ${peer.alias || peer.deviceName}`);
+        log('info', `[dsh-desk-kid] auto roam -> ${peer.alias || peer.deviceName}`);
       }
     } catch (error) {
-      log('warn', `[dsh-pet-roam] auto roam failed: ${error?.message || error}`);
+      log('warn', `[dsh-desk-kid] auto roam failed: ${error?.message || error}`);
     } finally {
       autoTickBusy = false;
     }
@@ -819,7 +821,7 @@ export function apply(ctx, config) {
     identity.state.travelLog = identity.state.travelLog.slice(0, 200);
     identity.save();
     identity.bumpFriendship(peerInstanceId, { score: 3, visits: 1 });
-    log('info', `[dsh-pet-roam] visit sent ${bundle.migrationId} -> ${peerName}`);
+    log('info', `[dsh-desk-kid] visit sent ${bundle.migrationId} -> ${peerName}`);
     void chat.greetNeighbors(peer, bundle.pets[0]?.name || '桌宠');
     return { ok: true, migrationId: bundle.migrationId, guestIds: result.guestIds };
   }
@@ -845,12 +847,12 @@ export function apply(ctx, config) {
             migrationId: info.migrationId,
           });
           if (res?.ok) {
-            log('info', `[dsh-pet-roam] visit chat started for ${info.migrationId}: ${String(res.opening || '').slice(0, 60)}`);
+            log('info', `[dsh-desk-kid] visit chat started for ${info.migrationId}: ${String(res.opening || '').slice(0, 60)}`);
           } else {
-            log('warn', `[dsh-pet-roam] visit chat could not start: ${res?.reason || 'unknown'}`);
+            log('warn', `[dsh-desk-kid] visit chat could not start: ${res?.reason || 'unknown'}`);
           }
         } catch (error) {
-          log('warn', `[dsh-pet-roam] visit chat failed: ${error?.message || error}`);
+          log('warn', `[dsh-desk-kid] visit chat failed: ${error?.message || error}`);
         }
       })();
     }, 4000);
@@ -887,20 +889,20 @@ export function apply(ctx, config) {
   /** Launch the lightweight Electron helper that draws the pet on the real desktop. */
   function startDesktopHelper() {
     if (!cfg.desktopEnabled || helperStopping || helperProc) return;
-    if (process.env.DSH_PET_ROAM_DESKTOP === '0') return;
+    if (process.env.DSH_DESK_KID_DESKTOP === '0') return;
     if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return;
     if (!roamServer?.getPort?.()) return;
     const electron = resolveElectronBinary();
     if (!electron) {
-      log('warn', '[dsh-pet-roam] desktop helper skipped: Electron runtime not found; using in-page pet');
+      log('warn', '[dsh-desk-kid] desktop helper skipped: Electron runtime not found; using in-page pet');
       return;
     }
     const env = {
       ...process.env,
-      DSH_PET_ROAM_LOCAL_URL: `http://127.0.0.1:${roamServer.getPort()}`,
-      DSH_PET_ROAM_LOCAL_TOKEN: desktopToken,
-      DSH_PET_ROAM_WINDOW_FILE: join(dirname(identity.file), 'desktop-window.json'),
-      DSH_PET_ROAM_HELPER_LOG: join(dirname(identity.file), 'desktop.log'),
+      DSH_DESK_KID_LOCAL_URL: `http://127.0.0.1:${roamServer.getPort()}`,
+      DSH_DESK_KID_LOCAL_TOKEN: desktopToken,
+      DSH_DESK_KID_WINDOW_FILE: join(dirname(identity.file), 'desktop-window.json'),
+      DSH_DESK_KID_HELPER_LOG: join(dirname(identity.file), 'desktop.log'),
     };
     // Never inherit Node-mode flags from the DSH host process.
     delete env.ELECTRON_RUN_AS_NODE;
@@ -908,7 +910,7 @@ export function apply(ctx, config) {
     try {
       child = spawn(electron, [join(PACKAGE_ROOT, 'desktop', 'main.cjs')], { env, stdio: 'ignore', detached: false });
     } catch (error) {
-      log('warn', `[dsh-pet-roam] desktop helper failed to start: ${error?.message || error}`);
+      log('warn', `[dsh-desk-kid] desktop helper failed to start: ${error?.message || error}`);
       return;
     }
     helperProc = child;
@@ -919,7 +921,7 @@ export function apply(ctx, config) {
     startupTimer.unref?.();
     child.once('error', (error) => {
       clearTimeout(startupTimer);
-      log('warn', `[dsh-pet-roam] desktop helper error: ${error?.message || error}`);
+      log('warn', `[dsh-desk-kid] desktop helper error: ${error?.message || error}`);
       if (helperProc === child) {
         helperProc = null;
         helperActive = false;
@@ -940,18 +942,18 @@ export function apply(ctx, config) {
           startDesktopHelper();
         }, delay);
         helperRestartTimer.unref?.();
-        log('warn', `[dsh-pet-roam] desktop helper exited (code=${code}, signal=${signal || ''}); retry in ${delay / 1000}s`);
+        log('warn', `[dsh-desk-kid] desktop helper exited (code=${code}, signal=${signal || ''}); retry in ${delay / 1000}s`);
       } else {
-        log('warn', '[dsh-pet-roam] desktop helper keeps exiting; falling back to the in-page pet');
+        log('warn', '[dsh-desk-kid] desktop helper keeps exiting; falling back to the in-page pet');
       }
     });
-    log('info', `[dsh-pet-roam] desktop helper launched: ${electron} pid=${child.pid}`);
+    log('info', `[dsh-desk-kid] desktop helper launched: ${electron} pid=${child.pid}`);
   }
 
   async function handleControlInner(req, res) {
     const url = new URL(req.url || '/', 'http://localhost');
-    // webServer prefix routes receive the full request URL (e.g. /dsh-pet-roam/status).
-    const prefix = '/dsh-pet-roam';
+    // webServer prefix routes receive the full request URL (e.g. /dsh-desk-kid/status).
+    const prefix = '/dsh-desk-kid';
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) || '/' : url.pathname;
     const method = req.method || 'GET';
     if (method === 'GET' && path.startsWith('/asset/')) {
@@ -1111,7 +1113,7 @@ export function apply(ctx, config) {
     try {
       await handleControlInner(req, res);
     } catch (error) {
-      log('warn', `[dsh-pet-roam] control request failed: ${error?.message || error}`);
+      log('warn', `[dsh-desk-kid] control request failed: ${error?.message || error}`);
       if (!res.headersSent) {
         const body = JSON.stringify({ ok: false, reason: 'internal-error' });
         res.writeHead(200, {
@@ -1143,10 +1145,10 @@ export function apply(ctx, config) {
           pets: localIds(),
           httpPort: roamServer.getPort(),
         });
-        log('info', `[dsh-pet-roam] ready: ${identity.state.instanceId}, http=${roamServer.getPort()}, pets=${localIds().join(',')}`);
+        log('info', `[dsh-desk-kid] ready: ${identity.state.instanceId}, http=${roamServer.getPort()}, pets=${localIds().join(',')}`);
       } catch (error) {
         writeBootStatus(identity.file, { ok: false, error: String(error?.message || error) });
-        log('warn', `[dsh-pet-roam] boot failed: ${error?.message || error}`);
+        log('warn', `[dsh-desk-kid] boot failed: ${error?.message || error}`);
       }
     };
     void boot();
@@ -1179,7 +1181,7 @@ export function apply(ctx, config) {
       discovery.stop();
       void roamServer.stop();
     };
-  }, 'dsh-pet-roam');
+  }, 'dsh-desk-kid');
 
   // Register the control route exactly like dsh-pet did: the webServer
   // disposer is owned by its own effect so unload removes it safely.
@@ -1187,11 +1189,11 @@ export function apply(ctx, config) {
     () =>
       ctx.webServer.register({
         kind: 'prefix',
-        path: '/dsh-pet-roam',
+        path: '/dsh-desk-kid',
         handler: (req, res) => {
           void handleControl(req, res);
         },
       }),
-    'dsh-pet-roam: control route',
+    'dsh-desk-kid: control route',
   );
 }

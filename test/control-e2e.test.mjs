@@ -23,7 +23,7 @@ function freeUdpPort() {
 
 function spawnNode(home, name, config) {
   const child = fork(runner, [], {
-    env: { ...process.env, DSH_HOME: home, DSH_PET_ROAM_DESKTOP: '0', DSH_PET_ROAM_DEVICE_NAME: `Mac-${name}`, ROAM_TEST_CONFIG_JSON: JSON.stringify(config) },
+    env: { ...process.env, DSH_HOME: home, DSH_DESK_KID_DESKTOP: '0', DSH_DESK_KID_DEVICE_NAME: `Mac-${name}`, ROAM_TEST_CONFIG_JSON: JSON.stringify(config) },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let out = '';
@@ -75,7 +75,7 @@ function sendBeacon(port, state, httpPort, deviceName, policy = {}) {
   return new Promise((resolve, reject) => {
     const s = createSocket('udp4');
     const msg = {
-      t: 'beacon', v: 2, plugin: 'dsh-pet-roam',
+      t: 'beacon', v: 2, plugin: 'dsh-desk-kid',
       instanceId: state.instanceId, deviceName, platform: state.platform,
       httpPort, addresses: [`127.0.0.1:${httpPort}`], kxPub: state.kxPub,
       allowIncoming: policy.allowIncoming !== false, allowOutgoing: policy.allowOutgoing !== false,
@@ -100,8 +100,8 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     const [readyA, readyB] = await Promise.all([a.ready, b.ready]);
     assert.equal(readyA.ready, true, `A not ready: ${JSON.stringify(readyA.calls)}`);
     assert.equal(readyB.ready, true, `B not ready: ${JSON.stringify(readyB.calls)}`);
-    const stateAFile = join(homeA, 'dsh-pet-roam', 'state.json');
-    const stateBFile = join(homeB, 'dsh-pet-roam', 'state.json');
+    const stateAFile = join(homeA, 'dsh-desk-kid', 'state.json');
+    const stateBFile = join(homeB, 'dsh-desk-kid', 'state.json');
     const stateA = JSON.parse(readFileSync(stateAFile, 'utf8'));
     const stateB = JSON.parse(readFileSync(stateBFile, 'utf8'));
     assert.match(stateA.kxPub, /^[A-Za-z0-9+/=]{20,}$/, 'node generates an X25519 public key');
@@ -110,29 +110,29 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     assert.equal(stateA.allowIncoming, true);
     assert.notEqual(stateA.instanceId, stateB.instanceId);
 
-    const statusA0 = (await call(readyA.origin, 'GET', '/dsh-pet-roam/status')).body;
+    const statusA0 = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
     assert.deepEqual(statusA0.localPetIds, ['main']);
     assert.equal(statusA0.localPets[0].name, '大肥鱼');
     assert.ok(statusA0.httpPort > 0);
-    const statusB0 = (await call(readyB.origin, 'GET', '/dsh-pet-roam/status')).body;
+    const statusB0 = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
     assert.deepEqual(statusB0.localPetIds, ['main']);
-    const displayB0 = (await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body;
+    const displayB0 = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
     assert.equal(displayB0.localPets.length, 1);
     assert.deepEqual(displayB0.guests, []);
 
     // Before any discovery: no neighbors, and old pairing endpoints are gone.
-    const nbEmpty = (await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+    const nbEmpty = (await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
     assert.equal(nbEmpty.total, 0);
     assert.equal(nbEmpty.policy.allowOutgoing, true);
     assert.equal(nbEmpty.policy.allowIncoming, true);
-    assert.equal((await call(readyB.origin, 'POST', '/dsh-pet-roam/pair/start', {})).status, 400);
-    assert.equal((await call(readyB.origin, 'POST', '/dsh-pet-roam/pair/code', { code: '123456' })).status, 400);
+    assert.equal((await call(readyB.origin, 'POST', '/dsh-desk-kid/pair/start', {})).status, 400);
+    assert.equal((await call(readyB.origin, 'POST', '/dsh-desk-kid/pair/code', { code: '123456' })).status, 400);
 
     // Automatic discovery: each side receives the other's beacon and the ECDH-signed hello confirms online.
     await sendBeacon(portA, stateB, statusB0.httpPort, 'Mac-B');
     await sendBeacon(portB, stateA, statusA0.httpPort, 'Mac-A');
     const nbB = await waitFor(async () => {
-      const r = (await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+      const r = (await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
       return r.total === 1 && r.onlineCount === 1 ? r : null;
     });
     assert.ok(nbB, 'B should automatically discover A without any pairing code');
@@ -140,11 +140,11 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     assert.equal(nbB.neighbors[0].name, 'Mac-A');
     assert.equal(nbB.neighbors[0].customName, false);
     assert.equal(nbB.neighbors[0].accepting, true);
-    const displayBInfo = (await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body;
+    const displayBInfo = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
     assert.equal(displayBInfo.canGoOut, true, 'right-click 出去玩 is enabled when outgoing is allowed');
     assert.ok(displayBInfo.neighbors.some((n) => n.instanceId === stateA.instanceId && n.name === 'Mac-A' && n.accepting === true), 'desktop menu gets online accepting neighbors');
     const nbAOnline = await waitFor(async () => {
-      const r = (await call(readyA.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+      const r = (await call(readyA.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
       return r.total === 1 && r.onlineCount === 1 ? r : null;
     });
     assert.ok(nbAOnline, 'A should automatically discover B too');
@@ -154,90 +154,90 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     const impostor = { ...stateA, kxPub: stateB.kxPub };
     await sendBeacon(portB, impostor, statusA0.httpPort, 'Evil');
     await new Promise((r) => setTimeout(r, 150));
-    const nbAfterImpostor = (await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+    const nbAfterImpostor = (await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
     assert.equal(nbAfterImpostor.neighbors[0].name, 'Mac-A');
 
     // Self name is editable; blank resets to the real computer name.
-    const selfRenamed = await call(readyB.origin, 'POST', '/dsh-pet-roam/self/rename', { name: '  小蓝家  ' });
+    const selfRenamed = await call(readyB.origin, 'POST', '/dsh-desk-kid/self/rename', { name: '  小蓝家  ' });
     assert.equal(selfRenamed.body.ok, true);
     assert.equal(selfRenamed.body.self.deviceName, '小蓝家');
     assert.equal(selfRenamed.body.self.customName, true);
-    const selfReset = await call(readyB.origin, 'POST', '/dsh-pet-roam/self/rename', { name: '   ' });
+    const selfReset = await call(readyB.origin, 'POST', '/dsh-desk-kid/self/rename', { name: '   ' });
     assert.equal(selfReset.body.self.deviceName, systemDeviceName());
     assert.equal(selfReset.body.self.customName, false);
     assert.notEqual(selfReset.body.self.deviceName, 'bogon');
     // Back to a fixed test name for the remaining assertions.
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/self/rename', { name: 'Mac-B' });
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/self/rename', { name: 'Mac-B' });
 
     // Neighbor nickname: default machine name, rename persists across heartbeats, blank resets.
-    const renamed = await call(readyB.origin, 'POST', '/dsh-pet-roam/neighbors/rename', { instanceId: stateA.instanceId, name: '  阿鲸家  ' });
+    const renamed = await call(readyB.origin, 'POST', '/dsh-desk-kid/neighbors/rename', { instanceId: stateA.instanceId, name: '  阿鲸家  ' });
     assert.equal(renamed.body.renamed.name, '阿鲸家');
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/poll', {});
-    const nbRenamed = (await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/poll', {});
+    const nbRenamed = (await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
     assert.equal(nbRenamed.neighbors[0].name, '阿鲸家');
     assert.equal(nbRenamed.neighbors[0].customName, true);
-    const reset = await call(readyB.origin, 'POST', '/dsh-pet-roam/neighbors/rename', { instanceId: stateA.instanceId, name: '   ' });
+    const reset = await call(readyB.origin, 'POST', '/dsh-desk-kid/neighbors/rename', { instanceId: stateA.instanceId, name: '   ' });
     assert.equal(reset.body.renamed.name, 'Mac-A');
     assert.equal(reset.body.neighbors[0].customName, false);
-    assert.equal((await call(readyB.origin, 'POST', '/dsh-pet-roam/neighbors/rename', { instanceId: 'nope', name: 'x' })).body.ok, false);
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/neighbors/rename', { instanceId: stateA.instanceId, name: '阿鲸家' });
+    assert.equal((await call(readyB.origin, 'POST', '/dsh-desk-kid/neighbors/rename', { instanceId: 'nope', name: 'x' })).body.ok, false);
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/neighbors/rename', { instanceId: stateA.instanceId, name: '阿鲸家' });
 
     const inspectA = async () => (await call(readyA.origin, 'GET', '/test/inspect')).body;
 
     // Auto-roam / DND / work-link policy fields persist and DND blocks both leaving and receiving.
-    const policySet = await call(readyB.origin, 'POST', '/dsh-pet-roam/policy', { autoRoam: true, autoRoamAfterMinutes: 15, autoVisitMinutes: 10, dndEnabled: true, workLinkEnabled: false });
+    const policySet = await call(readyB.origin, 'POST', '/dsh-desk-kid/policy', { autoRoam: true, autoRoamAfterMinutes: 15, autoVisitMinutes: 10, dndEnabled: true, workLinkEnabled: false });
     assert.equal(policySet.body.policy.autoRoam, true);
     assert.equal(policySet.body.policy.autoRoamAfterMinutes, 15);
     assert.equal(policySet.body.policy.autoVisitMinutes, 10);
     assert.equal(policySet.body.policy.dndEnabled, true);
     assert.equal(policySet.body.policy.workLinkEnabled, false);
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body.canGoOut, false, 'DND disables going out');
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body.dndEnabled, true);
-    const dndDenied = await call(readyB.origin, 'POST', '/dsh-pet-roam/roam', { instanceId: stateA.instanceId });
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body.canGoOut, false, 'DND disables going out');
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body.dndEnabled, true);
+    const dndDenied = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
     assert.equal(dndDenied.body.ok, false);
     assert.equal(dndDenied.body.reason, 'dnd');
-    await call(readyA.origin, 'POST', '/dsh-pet-roam/policy', { dndEnabled: true });
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/policy', { dndEnabled: false, workLinkEnabled: true, autoRoam: false });
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/poll', {});
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body.neighbors[0].accepting, false, 'neighbor DND shows as not accepting');
-    const dndTarget = await call(readyB.origin, 'POST', '/dsh-pet-roam/roam', { instanceId: stateA.instanceId });
+    await call(readyA.origin, 'POST', '/dsh-desk-kid/policy', { dndEnabled: true });
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/policy', { dndEnabled: false, workLinkEnabled: true, autoRoam: false });
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/poll', {});
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body.neighbors[0].accepting, false, 'neighbor DND shows as not accepting');
+    const dndTarget = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
     assert.equal(dndTarget.body.reason, 'dnd');
-    await call(readyA.origin, 'POST', '/dsh-pet-roam/policy', { dndEnabled: false });
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/poll', {});
+    await call(readyA.origin, 'POST', '/dsh-desk-kid/policy', { dndEnabled: false });
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/poll', {});
 
     // Switch 1: "允许到别人家串门" off -> B's pet cannot leave.
-    const offOut = await call(readyB.origin, 'POST', '/dsh-pet-roam/policy', { allowOutgoing: false });
+    const offOut = await call(readyB.origin, 'POST', '/dsh-desk-kid/policy', { allowOutgoing: false });
     assert.equal(offOut.body.ok, true);
     assert.equal(offOut.body.policy.allowOutgoing, false);
     assert.equal(offOut.body.policy.allowIncoming, true);
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body.canGoOut, false, '出去玩 entry is disabled when outgoing is off');
-    const deniedOut = await call(readyB.origin, 'POST', '/dsh-pet-roam/roam', { instanceId: stateA.instanceId });
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body.canGoOut, false, '出去玩 entry is disabled when outgoing is off');
+    const deniedOut = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
     assert.equal(deniedOut.body.ok, false);
     assert.equal(deniedOut.body.reason, 'outgoing-disabled');
     assert.equal((await inspectA()).guests.length, 0);
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body.localPets.length, 1, 'pet stays visible at home when outgoing is off');
-    const onOut = await call(readyB.origin, 'POST', '/dsh-pet-roam/policy', { allowOutgoing: true });
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body.localPets.length, 1, 'pet stays visible at home when outgoing is off');
+    const onOut = await call(readyB.origin, 'POST', '/dsh-desk-kid/policy', { allowOutgoing: true });
     assert.equal(onOut.body.policy.allowOutgoing, true);
 
     // Switch 2: "允许别人来我们家串门" off on A -> B is told "暂不接待" after the next heartbeat, and the visit is rejected.
-    const offIn = await call(readyA.origin, 'POST', '/dsh-pet-roam/policy', { allowIncoming: false });
+    const offIn = await call(readyA.origin, 'POST', '/dsh-desk-kid/policy', { allowIncoming: false });
     assert.equal(offIn.body.policy.allowIncoming, false);
     assert.equal(offIn.body.policy.allowOutgoing, true);
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/poll', {});
-    const nbClosed = (await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body;
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/poll', {});
+    const nbClosed = (await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
     assert.equal(nbClosed.neighbors[0].accepting, false, 'neighbor card should reflect that A is not accepting visitors');
-    const displayBClosed = (await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body;
+    const displayBClosed = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
     assert.equal(displayBClosed.neighbors.find((n) => n.instanceId === stateA.instanceId).accepting, false, 'desktop 出去玩 submenu marks A as 暂不接待');
-    const deniedIn = await call(readyB.origin, 'POST', '/dsh-pet-roam/roam', { instanceId: stateA.instanceId });
+    const deniedIn = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
     assert.equal(deniedIn.body.ok, false);
     assert.equal(deniedIn.body.reason, 'incoming-disabled');
     assert.equal((await inspectA()).guests.length, 0);
-    await call(readyA.origin, 'POST', '/dsh-pet-roam/policy', { allowIncoming: true });
-    await call(readyB.origin, 'POST', '/dsh-pet-roam/poll', {});
-    assert.equal((await call(readyB.origin, 'GET', '/dsh-pet-roam/neighbors')).body.neighbors[0].accepting, true);
+    await call(readyA.origin, 'POST', '/dsh-desk-kid/policy', { allowIncoming: true });
+    await call(readyB.origin, 'POST', '/dsh-desk-kid/poll', {});
+    assert.equal((await call(readyB.origin, 'GET', '/dsh-desk-kid/neighbors')).body.neighbors[0].accepting, true);
 
     // B sends its pet to A (choose the renamed neighbor).
-    const visit = await call(readyB.origin, 'POST', '/dsh-pet-roam/roam', { instanceId: stateA.instanceId });
+    const visit = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
     assert.equal(visit.body.ok, true, `visit failed: ${JSON.stringify(visit.body)}`);
     assert.equal(visit.body.guestIds.length, 1);
     const afterVisit = await inspectA();
@@ -248,17 +248,17 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     assert.equal(afterVisit.incomingVisits.active, true);
 
     // Source: pet is physically away -> hidden from source display.
-    const displayB = (await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body;
+    const displayB = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
     assert.deepEqual(displayB.localPets, [], 'away pet should not remain visible at home');
     assert.equal(displayB.away.length, 1);
     assert.equal(displayB.away[0].peerName, '阿鲸家');
-    const statusBVisit = (await call(readyB.origin, 'GET', '/dsh-pet-roam/status')).body;
+    const statusBVisit = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
     assert.ok(statusBVisit.travelLog.some((c) => c.kind === 'departure'));
     assert.equal(Object.keys(statusBVisit.outgoingVisits).length, 1);
 
     // Target display: local pet + guest pet with arrival bubble.
     const displayA = await waitFor(async () => {
-      const d = (await call(readyA.origin, 'GET', '/dsh-pet-roam/display')).body;
+      const d = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
       return d.bubbles && d.bubbles.length ? d : null;
     });
     assert.ok(displayA, 'guest arrival should produce a bubble for the overlay');
@@ -268,35 +268,35 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
 
     // Automatic pet-to-pet greeting/reply: A's guest answers, B receives the reply (logged in travelLog).
     const statusB2 = await waitFor(async () => {
-      const s = (await call(readyB.origin, 'GET', '/dsh-pet-roam/status')).body;
+      const s = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
       return s.travelLog.some((c) => c.kind === 'chat');
-    }) && (await call(readyB.origin, 'GET', '/dsh-pet-roam/status')).body;
+    }) && (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
     assert.ok(statusB2, 'A auto-reply should reach B and be logged there');
 
     // B leaves a note on A: visible as a bubble on A's overlay.
-    const said = await call(readyB.origin, 'POST', '/dsh-pet-roam/say', { instanceId: stateA.instanceId, text: '今晚吃什么呀', kind: 'note' });
+    const said = await call(readyB.origin, 'POST', '/dsh-desk-kid/say', { instanceId: stateA.instanceId, text: '今晚吃什么呀', kind: 'note' });
     assert.equal(said.body.ok, true);
     const noted = await waitFor(async () => {
-      const d = (await call(readyA.origin, 'GET', '/dsh-pet-roam/display')).body;
+      const d = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
       return d.bubbles.some((b) => String(b.text).includes('今晚吃什么呀'));
     });
     assert.ok(noted, 'A overlay should display the note from B');
 
     // B recalls its pet: guest disappears from A, pet reappears at B with a welcome-home bubble.
-    const recall = await call(readyB.origin, 'POST', '/dsh-pet-roam/recall', { instanceId: stateA.instanceId });
+    const recall = await call(readyB.origin, 'POST', '/dsh-desk-kid/recall', { instanceId: stateA.instanceId });
     assert.equal(recall.body.ok, true, `recall failed: ${JSON.stringify(recall.body)}`);
     const afterRecall = await inspectA();
     assert.equal(afterRecall.guests.length, 0);
     assert.equal(afterRecall.localPets.length, 1);
     assert.equal(afterRecall.incomingVisits.active, undefined);
-    const displayBBack = (await call(readyB.origin, 'GET', '/dsh-pet-roam/display')).body;
+    const displayBBack = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
     assert.equal(displayBBack.localPets.length, 1);
     assert.ok(displayBBack.bubbles.some((b) => b.text.includes('回来啦')), 'pet greets on returning home');
-    const statusB3 = (await call(readyB.origin, 'GET', '/dsh-pet-roam/status')).body;
+    const statusB3 = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
     assert.deepEqual(statusB3.outgoingVisits, {});
 
     // Travel journal: stats + timeline were built from real trips/postcards.
-    const journal = (await call(readyB.origin, 'GET', '/dsh-pet-roam/journal')).body;
+    const journal = (await call(readyB.origin, 'GET', '/dsh-desk-kid/journal')).body;
     assert.equal(journal.ok, true);
     assert.equal(journal.stats.totalTrips, 1);
     assert.equal(journal.stats.uniqueNeighbors, 1);
