@@ -1,0 +1,67 @@
+{
+  "name": "dsh-pet-roam",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Standalone desktop pet for DeepSeek Harness with LAN roaming: an animated kid pet that visits neighbors, chats with them via your configured model, has its own personality/memory, wanders the desktop, and can be sized and recalled from a sidebar button. No dependency on dsh-pet.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0",
+    "dsh": ">=0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "assets",
+    "desktop",
+    "cordis.patch.yml",
+    "README.md",
+    "icon.svg",
+    "test"
+  ],
+  "dsh": {
+    "category": "extension",
+    "displayName": "桌宠串门 dsh-pet-roam",
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "meta": {
+    "title": "桌宠串门：局域网迁移与宠物交流",
+    "description": "独立桌宠 + 局域网串门：孩子会自己去邻居家玩、和孩子聊天、有性格与记忆；家长可以设定称呼、形象大小、对话轮数与模型。",
+    "detail": "README.md"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check desktop/main.cjs && node --check desktop/preload.cjs && node --check desktop/renderer.js && for f in lib/*.js; do node --check \"$f\"; done",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "dsh-pet",
+    "desktop-pet",
+    "lan",
+    "roaming"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/justsosoG/dsh-pet-roam.git"
+  },
+  "homepage": "https://github.com/justsosoG/dsh-pet-roam#readme",
+  "bugs": {
+    "url": "https://github.com/justsosoG/dsh-pet-roam/issues"
+  }
+}

@@ -1,0 +1,1197 @@
+/**
+ * dsh-pet-roam - Host half.
+ *
+ * Standalone, minimal desktop pet with LAN roaming only: one built-in pet per
+ * machine, automatic LAN discovery, neighbor naming, visit consent switches,
+ * choose a neighbor to visit, recall, and
+ * short pet-to-pet notes/replies while visiting. It does NOT depend on dsh-pet
+ * and carries none of its original features (no whisper/balance/chat UI/todos/
+ * notes/desktop helper/menus).
+ */
+
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { normalizeConfig } from './lib/config.js';
+import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle } from './lib/identity.js';
+import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
+import { createDiscovery } from './lib/discovery.js';
+import { createTransfer } from './lib/transfer.js';
+import { createChat } from './lib/chat.js';
+import { collectOwnerMessages, summarizeOwnerPortrait } from './lib/portrait.js';
+import { createRoamServer } from './lib/server.js';
+
+export const name = 'dsh-pet-roam';
+export const inject = ['webServer'];
+
+// Original dsh-pet visuals (unmodified webm files, see assets/NOTICE.md).
+const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url));
+const PACKAGE_ASSETS = fileURLToPath(new URL('./assets/', import.meta.url));
+const ACTIONS_DIR = join(PACKAGE_ASSETS, 'actions');
+/** Allowed webm assets: every original action filename plus page-fallback aliases. */
+const ASSET_MAP = new Map();
+try {
+  const manifest = JSON.parse(readFileSync(join(ACTIONS_DIR, 'index.json'), 'utf8'));
+  const add = (alias, file) => {
+    if (typeof file === 'string' && file.endsWith('.webm') && !/[\\/]/.test(file)) ASSET_MAP.set(alias, join(ACTIONS_DIR, file));
+  };
+  add('pet-idle.webm', manifest.idle);
+  add('pet-wave.webm', '点击回应-元气挥手.webm');
+  add('pet-happy.webm', '点击回应-开心跃动.webm');
+  add('pet-drag.webm', manifest.drag);
+  for (const file of [manifest.idle, manifest.turn, manifest.drag, ...(manifest.clicks || [])]) add(file, file);
+  for (const category of manifest.categories || []) {
+    for (const file of category.actions || []) add(file, file);
+  }
+} catch {
+  /* missing manifest: asset route simply returns 404 and the page fallback stays empty */
+}
+
+/** Locate the Electron runtime used for the native transparent desktop-pet window. */
+function resolveElectronBinary() {
+  const candidates = [];
+  if (process.env.DSH_PET_ROAM_ELECTRON) candidates.push(process.env.DSH_PET_ROAM_ELECTRON);
+  const dshHome = resolveDshHome();
+  if (process.platform === 'darwin') candidates.push(join(dshHome, 'electron', 'Electron.app', 'Contents', 'MacOS', 'Electron'));
+  else if (process.platform === 'win32') {
+    candidates.push(join(dshHome, 'electron', 'electron.exe'));
+    candidates.push(join(dshHome, 'electron', 'Electron.exe'));
+  } else candidates.push(join(dshHome, 'electron', 'electron'));
+  for (const candidate of candidates) {
+    try {
+      if (existsSync(candidate)) return candidate;
+    } catch {
+      /* try next */
+    }
+  }
+  return null;
+}
+
+/** Serve one bundled animation (with single-range support for <video>). */
+function serveAsset(name, req, res) {
+  const file = ASSET_MAP.get(name);
+  if (!file) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+    return;
+  }
+  let data;
+  try {
+    data = readFileSync(file);
+  } catch {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('not found');
+    return;
+  }
+  const total = data.length;
+  let start = 0;
+  let end = total - 1;
+  const range = req.headers?.range;
+  if (typeof range === 'string') {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+    if (m) {
+      if (m[1] !== '') start = Number(m[1]);
+      if (m[2] !== '') end = Math.min(total - 1, Number(m[2]));
+      if (m[1] === '' && m[2] !== '') {
+        start = Math.max(0, total - Number(m[2]));
+        end = total - 1;
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= total) {
+        res.writeHead(416, { 'content-range': `bytes */${total}` });
+        res.end();
+        return;
+      }
+    }
+  }
+  const chunk = data.subarray(start, end + 1);
+  res.writeHead(typeof range === 'string' ? 206 : 200, {
+    'content-type': 'video/webm',
+    'content-length': chunk.length,
+    'accept-ranges': 'bytes',
+    'cache-control': 'private, max-age=3600',
+    ...(typeof range === 'string' ? { 'content-range': `bytes ${start}-${end}/${total}` } : {}),
+  });
+  res.end(chunk);
+}
+
+/**
+ * Cordis LoggerService methods depend on their receiver (`this`).
+ * Always call them as `logger[level](message)` — never detach the method —
+ * and never let a logging failure escape into plugin startup or request code.
+ */
+export function makeLogger(ctx) {
+  let file = '';
+  try {
+    file = join(dirname(stateFilePath()), 'roam.log');
+  } catch {
+    file = '';
+  }
+  return (level, message) => {
+    try {
+      if (file && (level === 'warn' || level === 'error')) {
+        mkdirSync(dirname(file), { recursive: true });
+        appendFileSync(file, `${new Date().toISOString()} [${level}] ${String(message).slice(0, 600)}\n`, 'utf8');
+      }
+    } catch {
+      /* file logging must never break the host */
+    }
+    try {
+      const logger = ctx?.logger;
+      const fn = logger?.[level];
+      if (typeof fn === 'function') {
+        fn.call(logger, message);
+        return;
+      }
+    } catch {
+      /* Logging must never crash the host; fall through to the console. */
+    }
+    if (level === 'warn' || level === 'error') {
+      try {
+        console.warn(message);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 2 * 1024 * 1024) {
+        reject(Object.assign(new Error('too large'), { code: 'body-too-large' }));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(Object.assign(new Error('invalid json'), { code: 'bad-json' }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** Best-effort boot diagnostic for troubleshooting; never throws. */
+function writeBootStatus(stateFile, status) {
+  try {
+    const file = join(dirname(stateFile), 'boot.json');
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ ...status, at: Date.now() }, null, 2), 'utf8');
+    renameSync(tmp, file);
+  } catch {
+    /* diagnostics must never affect startup */
+  }
+}
+
+export function apply(ctx, config) {
+  const cfg = normalizeConfig(config);
+  const log = makeLogger(ctx);
+  if (!cfg.enabled) {
+    log('info', '[dsh-pet-roam] disabled by config');
+    return;
+  }
+
+  // Read the previous companion state once (device id + paired neighbors) when the new file is absent.
+  const identity = new IdentityStore(stateFilePath(), legacyStateFilePath());
+  const localIds = () => identity.availableLocalPets().map((p) => p.id);
+  let discovery;
+  let transfer;
+  let chat;
+  let roamServer;
+  const desktopToken = randomBytes(24).toString('hex');
+  let helperProc = null;
+  let helperActive = false;
+  let helperStopping = false;
+  let helperRestartTimer = null;
+  let helperFailures = 0;
+  let lastActivityAt = Date.now();
+  let autoTickBusy = false;
+  let autoRoamTimer = null;
+  const visitChatTimers = new Map(); // migrationId -> timer, so a visit only auto-chats once
+  const workStates = new Map(); // sessionId -> { state, at, seq, expiresAt, timer }
+  let workSeq = 0;
+
+  function pruneWorkStates(now = Date.now()) {
+    for (const [id, entry] of workStates) if (entry.expiresAt && now >= entry.expiresAt) workStates.delete(id);
+  }
+
+  function currentWorkState() {
+    if (identity.state.workLinkEnabled === false) return 'idle';
+    pruneWorkStates();
+    let best = null;
+    for (const entry of workStates.values()) if (!best || entry.seq > best.seq) best = entry;
+    return best ? best.state : 'idle';
+  }
+
+  /** Track one session's work phase; success/error/waiting states can linger with a TTL. */
+  function setWorkState(sessionId, state, lingerMs = 0) {
+    const id = String(sessionId || 'default');
+    const prev = workStates.get(id);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const now = Date.now();
+    const entry = { state, at: now, seq: ++workSeq, expiresAt: lingerMs > 0 ? now + lingerMs : 0, timer: null };
+    if (lingerMs > 0) {
+      entry.timer = setTimeout(() => {
+        const cur = workStates.get(id);
+        if (cur === entry) workStates.delete(id);
+      }, lingerMs + 30);
+      entry.timer.unref?.();
+    }
+    workStates.set(id, entry);
+    if (state !== 'idle') lastActivityAt = now;
+  }
+
+  function isSubSession(session) {
+    return Boolean(session?.header?.origin === 'subagent' || session?.header?.parentSession);
+  }
+
+  /** Lightweight DSH work-status listener (pure observer; waterfall events call next() unchanged). */
+  function registerWorkListeners() {
+    if (!cfg.workLinkEnabled) return () => {};
+    const root = ctx[Symbol.for('cordis.root')] || ctx;
+    if (typeof root?.on !== 'function') return () => {};
+    const add = (event, listener) => {
+      try {
+        const dispose = root.on(event, listener, { global: true });
+        return () => {
+          try {
+            if (typeof dispose === 'function') dispose();
+            else if (dispose && typeof dispose[Symbol.dispose] === 'function') dispose[Symbol.dispose]();
+          } catch { /* ignore teardown */ }
+        };
+      } catch (error) {
+        log('warn', `[dsh-pet-roam] work listener ${event} unavailable: ${error?.message || error}`);
+        return () => {};
+      }
+    };
+    const disposers = [];
+    disposers.push(add('session/event', (session, event) => {
+      try {
+        if (!event || isSubSession(session)) return;
+        const id = session?.id ? String(session.id) : 'default';
+        if (event.type === 'turn/start' || event.type === 'user/message') setWorkState(id, 'thinking');
+        else if (event.type === 'tool/call') setWorkState(id, 'working');
+        else if (event.type === 'tool/result') setWorkState(id, 'result');
+        else if (event.type === 'approval/asked') setWorkState(id, 'waiting', 120000);
+        else if (event.type === 'turn/end') {
+          const kind = event.data?.reason?.kind;
+          if (kind === 'completed') setWorkState(id, 'success', 8000);
+          else if (kind === 'error' || kind === 'max-tokens') setWorkState(id, 'error', 8000);
+          else {
+            const cur = workStates.get(id);
+            if (cur?.timer) clearTimeout(cur.timer);
+            workStates.delete(id);
+          }
+        }
+      } catch { /* work linkage must never affect sessions */ }
+    }));
+    disposers.push(add('approval/request', (_request, next) => { setWorkState('request', 'waiting', 120000); return next(); }));
+    disposers.push(add('user-questions/request', (_request, next) => { setWorkState('request', 'waiting', 120000); return next(); }));
+    disposers.push(add('session/disposed', (session) => {
+      const id = session?.id ? String(session.id) : '';
+      const cur = workStates.get(id);
+      if (cur?.timer) clearTimeout(cur.timer);
+      workStates.delete(id);
+      // 'request' is a synthetic key shared by approval/question waterfalls;
+      // clear it once no real session work states remain.
+      const req = workStates.get('request');
+      if (req && workStates.size === 1) {
+        if (req.timer) clearTimeout(req.timer);
+        workStates.delete('request');
+      }
+    }));
+    return () => disposers.forEach((d) => d());
+  }
+
+  transfer = createTransfer({ identity, config: cfg, log });
+  chat = createChat({
+    identity,
+    config: cfg,
+    // Resolve optional DSH services dynamically so the bundle still loads in
+    // headless profiles without an LLM adapter.
+    ctx: {
+      get: (key) => ctx.get?.(key),
+      get llm() { return ctx.get?.('llm'); },
+      get agentDefaultModel() { return ctx.get?.('agentDefaultModel'); },
+    },
+    getLocalPetIds: localIds,
+    // Prefer the user-chosen favorite model; fall back to the current DSH model.
+    modelCandidates: () => {
+      const fav = identity.state.favoriteModel;
+      const list = [];
+      if (fav?.provider && fav?.model) list.push({ provider: fav.provider, model: fav.model });
+      try {
+        const cur = ctx.get?.('agentDefaultModel')?.currentSelection?.();
+        if (cur?.provider && cur?.model && !(cur.provider === fav?.provider && cur.model === fav?.model)) list.push({ provider: cur.provider, model: cur.model });
+      } catch { /* ignore */ }
+      return list;
+    },
+    persona: () => ({
+      personality: identity.state.personality || '',
+      portrait: identity.state.portrait?.text || '',
+      parentTitle: identity.state.parentTitle || '家长',
+      memory: identity.kidMemoryDigest(20),
+    }),
+    log,
+  });
+  identity.flushPending = chat.flushPending;
+  discovery = createDiscovery({
+    identity,
+    config: cfg,
+    getHttpPort: () => roamServer?.getPort() || 0,
+    log,
+  });
+  roamServer = createRoamServer({
+    identity,
+    config: cfg,
+    discovery,
+    transfer,
+    chat,
+    getLocalPetIds: localIds,
+    localToken: desktopToken,
+    localDisplay: () => displayPayload(),
+    localVisit: async (payload) => {
+      try {
+        lastActivityAt = Date.now();
+        return await sendVisit(payload?.instanceId, payload?.petIds);
+      } catch (error) {
+        log('warn', `[dsh-pet-roam] local visit failed: ${error?.message || error}`);
+        return { ok: false, reason: 'internal-error' };
+      }
+    },
+    localFeed: async (payload) => {
+      const food = FOODS[payload?.food];
+      if (!food) return { ok: false, reason: 'bad-food' };
+      const stats = identity.recordFeed(payload.food, food.affection);
+      lastActivityAt = Date.now();
+      return { ok: true, food: payload.food, anim: food.anim, text: `${food.emoji} ${food.text}`, affection: stats.affection, feedCount: stats.feedCount };
+    },
+    localGift: async (payload) => {
+      const gift = GIFTS[payload?.gift];
+      const peer = identity.state.peers[payload?.instanceId];
+      if (!gift) return { ok: false, reason: 'bad-gift' };
+      if (!peer) return { ok: false, reason: 'unknown-peer' };
+      const text = `${gift.emoji} ${gift.text}`;
+      let sent = false;
+      try {
+        sent = await chat.sayTo(payload.instanceId, text, { kind: 'gift' });
+      } catch {
+        sent = false;
+      }
+      if (!sent) return { ok: false, reason: 'unreachable' };
+      identity.bumpFriendship(payload.instanceId, { score: 1, giftsSent: 1 });
+      lastActivityAt = Date.now();
+      return { ok: true, text };
+    },
+    localGame: async (payload) => {
+      try {
+        const result = await chat.playGame(payload?.instanceId, payload?.move);
+        lastActivityAt = Date.now();
+        return result;
+      } catch (error) {
+        log('warn', `[dsh-pet-roam] local game failed: ${error?.message || error}`);
+        return { ok: false, reason: 'internal-error' };
+      }
+    },
+    localChat: async (payload) => {
+      try {
+        const result = await chat.startConversation(payload?.instanceId, payload);
+        lastActivityAt = Date.now();
+        return result;
+      } catch (error) {
+        log('warn', `[dsh-pet-roam] local chat failed: ${error?.message || error}`);
+        return { ok: false, reason: 'internal-error' };
+      }
+    },
+    localAppearance: async (payload) => {
+      const size = identity.setPetSize(payload?.petSize);
+      lastActivityAt = Date.now();
+      return { ok: true, petSize: size };
+    },
+    onVisitAccepted: (info) => scheduleVisitChat(info),
+    log,
+  });
+
+  function onlinePeers() {
+    const cutoff = Date.now() - cfg.peerTtlMs;
+    return Object.values(identity.state.peers).filter((p) => p.lastSeen >= cutoff);
+  }
+
+  /** Neighbor list shown in Settings; names default to the machine name. */
+  function neighborView(peer, cutoff) {
+    const f = identity.state.friendships?.[peer.instanceId] || {};
+    const score = Number(f.score) || 0;
+    return {
+      instanceId: peer.instanceId,
+      deviceName: peer.deviceName,
+      name: peer.alias || peer.deviceName,
+      customName: Boolean(peer.alias),
+      platform: peer.platform || '',
+      online: peer.lastSeen >= cutoff,
+      lastSeen: peer.lastSeen || 0,
+      petCount: Array.isArray(peer.pets) ? peer.pets.length : 0,
+      // A visit is pointless when the neighbor's own kid is out — nobody is home.
+      away: peer.away === true,
+      accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true,
+      allowOutgoing: peer.allowOutgoing !== false,
+      chatMaxRounds: Number(peer.chatMaxRounds) || 0,
+      friendship: {
+        score,
+        title: friendshipTitle(score),
+        visits: Number(f.visits) || 0,
+        giftsSent: Number(f.giftsSent) || 0,
+        giftsReceived: Number(f.giftsReceived) || 0,
+        games: Number(f.games) || 0,
+      },
+    };
+  }
+
+  async function neighborsPayload() {
+    const cutoff = Date.now() - cfg.peerTtlMs;
+    let availableModels = [];
+    try {
+      const llm = ctx.get?.('llm');
+      if (llm) {
+        const seen = new Set();
+        const providers = llm.listProviders?.() || [];
+        for (const provider of providers) {
+          const pid = String(provider?.id || provider?.provider || '').trim();
+          if (!pid) continue;
+          try {
+            const models = await llm.listModels?.(pid);
+            for (const m of models || []) {
+              const mid = String(m?.id || '').trim();
+              if (!mid || seen.has(pid + '/' + mid)) continue;
+              seen.add(pid + '/' + mid);
+              availableModels.push({ provider: pid, model: mid, name: String(m?.name || mid) });
+            }
+          } catch { /* provider listing failed: skip */ }
+        }
+      }
+    } catch { /* model listing is optional */ }
+    const neighbors = Object.values(identity.state.peers)
+      .map((p) => neighborView(p, cutoff))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'zh'));
+    return {
+      ok: true,
+      self: {
+        instanceId: identity.state.instanceId,
+        deviceName: identity.state.deviceName,
+        petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
+        kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
+        parentTitle: identity.state.parentTitle || '家长',
+        customName: Boolean(identity.state.deviceNameCustom),
+        systemName: systemDeviceName(),
+        pets: localIds(),
+        petNames: identity.availableLocalPets().map((p) => p.name),
+        stats: {
+          affection: Number(identity.state.petStats?.affection) || 0,
+          feedCount: Number(identity.state.petStats?.feedCount) || 0,
+          lastFedAt: Number(identity.state.petStats?.lastFedAt) || 0,
+          lastFood: identity.state.petStats?.lastFood || '',
+        },
+        httpPort: roamServer?.getPort() || 0,
+      },
+      policy: {
+        allowOutgoing: identity.state.allowOutgoing !== false,
+        allowIncoming: identity.state.allowIncoming !== false,
+        autoRoam: identity.state.autoRoam === true,
+        autoRoamAfterMinutes: identity.state.autoRoamAfterMinutes,
+        autoVisitMinutes: identity.state.autoVisitMinutes,
+        dndEnabled: identity.state.dndEnabled === true,
+        workLinkEnabled: identity.state.workLinkEnabled !== false,
+        chatMaxRounds: Number(identity.state.chatMaxRounds) || 6,
+      },
+      personaSettings: {
+        personality: identity.state.personality || '',
+        parentTitle: identity.state.parentTitle || '家长',
+        favoriteModel: identity.state.favoriteModel || { provider: '', model: '' },
+        currentModel: (() => { try { return ctx.get?.('agentDefaultModel')?.currentSelection?.() || null; } catch { return null; } })(),
+        portrait: identity.state.portrait || { text: '', updatedAt: 0, summarizeEveryDays: 7, enabled: true, summarizedThrough: 0 },
+        memoryCount: (identity.state.kidMemory || []).length,
+      },
+      appearance: { petSize: Number(identity.state.petSize) || 462 },
+      availableModels,
+      modelInfo: chat.modelInfo(),
+      tokenStats: tokenStatsPayload(),
+      total: neighbors.length,
+      onlineCount: neighbors.filter((n) => n.online).length,
+      neighbors,
+      outgoing: Object.entries(identity.state.outgoingVisits).map(([migrationId, v]) => ({ migrationId, ...v })),
+      incoming: identity.state.incomingVisits?.active
+        ? {
+            from: identity.state.incomingVisits.sourceName,
+            petCount: identity.state.incomingVisits.guestIds?.length || 0,
+            count: identity.state.incomingVisits.count || identity.state.incomingVisits.visits ? Object.keys(identity.state.incomingVisits.visits || {}).length : 1,
+            visitors: identity.incomingVisitList().map((v) => ({ from: v.sourceName, sourceInstanceId: v.sourceInstanceId, petCount: v.guestIds?.length || 0 })),
+          }
+        : null,
+    };
+  }
+
+  /** Token usage summary shared by the neighbor settings page and the travel journal. */
+  function tokenStatsPayload() {
+    const ts = identity.state.tokenStats || {};
+    const last = ts.last ? {
+      ...ts.last,
+      peerName: ts.last.kind === 'portrait'
+        ? '家长画像总结'
+        : ts.last.kind === 'parent'
+          ? (identity.state.parentTitle || '家长')
+          : (identity.state.peers[ts.last.peerInstanceId]?.alias || identity.state.peers[ts.last.peerInstanceId]?.deviceName || ts.last.peerName || '邻居'),
+    } : null;
+    return {
+      calls: Number(ts.calls) || 0,
+      inputTokens: Number(ts.inputTokens) || 0,
+      outputTokens: Number(ts.outputTokens) || 0,
+      totalTokens: Number(ts.totalTokens) || 0,
+      last,
+      portrait: ts.portrait || { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, lastAt: 0, lastTotalTokens: 0 },
+      parent: ts.parent || { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, lastAt: 0, lastTotalTokens: 0 },
+      peers: Object.entries(ts.peers || {}).map(([instanceId, v]) => ({
+        instanceId,
+        name: identity.state.peers[instanceId]?.alias || identity.state.peers[instanceId]?.deviceName || v.deviceName || '邻居',
+        ...v,
+      })).sort((a, b) => (Number(b.totalTokens) || 0) - (Number(a.totalTokens) || 0)),
+    };
+  }
+
+  function journalPayload() {
+    const trips = identity.state.travelLog.filter((e) => e && e.kind === 'departure');
+    const counts = new Map();
+    for (const trip of trips) counts.set(trip.to || '邻居', (counts.get(trip.to || '邻居') || 0) + 1);
+    let mostVisited = null;
+    for (const [name, count] of counts) if (!mostVisited || count > mostVisited.count) mostVisited = { name, count };
+    const times = trips.map((t) => Number(t.at)).filter((t) => Number.isFinite(t));
+    return {
+      ok: true,
+      stats: {
+        totalTrips: trips.length,
+        uniqueNeighbors: counts.size,
+        mostVisited,
+        firstTripAt: times.length ? Math.min(...times) : 0,
+        lastTripAt: times.length ? Math.max(...times) : 0,
+        postcards: identity.state.travelLog.length,
+      },
+      entries: identity.state.travelLog.slice(0, 120),
+      tokens: tokenStatsPayload(),
+    };
+  }
+
+  /** Data the floating overlay polls: who is physically here and what they say. */
+  function displayPayload() {
+    const cutoff = Date.now() - cfg.peerTtlMs;
+    const dnd = identity.state.dndEnabled === true;
+    return {
+      ok: true,
+      deviceName: identity.state.deviceName,
+      petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
+      kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
+      parentTitle: identity.state.parentTitle || '家长',
+      petSize: Number(identity.state.petSize) || 462,
+      localPets: identity.availableLocalPets(),
+      guests: identity.guestPets(),
+      bubbles: identity.activeBubbles(),
+      // When the native desktop helper is running it owns the visuals; the in-page overlay stays hidden.
+      desktopActive: helperActive,
+      // Data for the native pet's right-click "出去玩" submenu.
+      canGoOut: identity.state.allowOutgoing !== false && !dnd && localIds().length > 0,
+      neighbors: Object.values(identity.state.peers)
+        .filter((p) => p.lastSeen >= cutoff)
+        .map((p) => ({
+          instanceId: p.instanceId,
+          name: p.alias || p.deviceName,
+          accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true,
+          away: p.away === true,
+        })),
+      workState: currentWorkState(),
+      dndEnabled: dnd,
+      modelAvailable: chat.modelInfo().available,
+      workLinkEnabled: identity.state.workLinkEnabled !== false && cfg.workLinkEnabled !== false,
+      breakReminderMinutes: cfg.breakReminderMinutes,
+      nightSleepEnabled: cfg.nightSleepEnabled,
+      away: Object.entries(identity.state.outgoingVisits).map(([migrationId, v]) => ({
+        migrationId,
+        peerInstanceId: v.peerInstanceId || '',
+        peerName: v.peerName || '邻居',
+        petIds: v.petIds || [],
+        autoReturnAt: v.autoReturnAt || 0,
+      })),
+    };
+  }
+
+  // ---- owner portrait summarizer -------------------------------------------
+  let portraitBusy = false;
+  let portraitTimer = null;
+
+  /** Summarize "what kind of person is my owner" from real DSH user messages. */
+  async function summarizePortraitNow({ manual = false } = {}) {
+    if (portraitBusy) return { ok: false, reason: 'busy', message: '正在总结中，请稍候' };
+    const llm = ctx.get?.('llm');
+    const info = chat.modelInfo();
+    if (!llm || !info.available) return { ok: false, reason: 'no-model', message: '没有可用的模型，请先在 DSH 里配置模型' };
+    portraitBusy = true;
+    try {
+      const portrait = identity.state.portrait;
+      const since = manual ? 0 : (Number(portrait.summarizedThrough) || 0);
+      const messages = await collectOwnerMessages({ since, limit: 40 });
+      if (!messages.length) {
+        if (!manual && (Number(portrait.updatedAt) || 0) > 0) return { ok: true, skipped: true };
+        return { ok: false, reason: 'no-messages', message: '还没有可供总结的对话' };
+      }
+      const noteUsage = (res) => {
+        if (!res?.usage) return;
+        try {
+          identity.recordTokenUsage(res.usage, { kind: 'portrait' });
+        } catch { /* accounting only */ }
+      };
+      let r = await summarizeOwnerPortrait({ llm, provider: info.provider, model: info.model, messages, parentTitle: identity.state.parentTitle || '家长', memory: identity.kidMemoryDigest(24) });
+      noteUsage(r);
+      if (!r.ok && r.reason === 'task-specific') {
+        // The first draft named concrete products/tasks; rewrite as traits only.
+        log('warn', '[dsh-pet-roam] portrait mentioned concrete tasks; retrying as personality only');
+        r = await summarizeOwnerPortrait({
+          llm, provider: info.provider, model: info.model, messages,
+          parentTitle: identity.state.parentTitle || '家长', memory: identity.kidMemoryDigest(24),
+          extraInstruction: '刚才的画像还是提到了具体的产品、功能或任务名称。请完全重写，把这些全部抽象成性格或偏好（例如只说“喜欢折腾新东西”“做事有条理”“很会照顾人”），绝不要出现任何产品名、功能名、工具名、技术名词或具体事情。',
+        });
+        noteUsage(r);
+      }
+      if (!r.ok) {
+        log('warn', `[dsh-pet-roam] portrait summarize failed: ${r.reason}`);
+        return { ok: false, reason: r.reason, message: '总结失败：' + r.reason };
+      }
+      const newest = Math.max(...messages.map((m) => m.time || 0));
+      const saved = identity.setPortraitResult(r.text, newest);
+      log('info', `[dsh-pet-roam] owner portrait updated from ${messages.length} messages (${info.provider}/${info.model})`);
+      return { ok: true, text: saved.text, updatedAt: saved.updatedAt, summarizedThrough: saved.summarizedThrough, messageCount: messages.length, model: info.provider + '/' + info.model };
+    } finally {
+      portraitBusy = false;
+    }
+  }
+
+  async function portraitTick() {
+    try {
+      const p = identity.state.portrait;
+      if (!p || p.enabled === false) return;
+      const every = Math.max(1, Number(p.summarizeEveryDays) || 7) * 86400000;
+      if (Date.now() - (Number(p.updatedAt) || 0) < every) return;
+      await summarizePortraitNow({ manual: false });
+    } catch (error) {
+      log('warn', `[dsh-pet-roam] portrait tick failed: ${error?.message || error}`);
+    }
+  }
+
+  /** Periodic scheduler: auto-return an auto visit when due; otherwise send the pet out after a quiet idle period. */
+  async function autoRoamTick() {
+    if (autoTickBusy) return;
+    const now = Date.now();
+    const visits = Object.entries(identity.state.outgoingVisits || {});
+    for (const [migrationId, visit] of visits) {
+      // The host's kid may have gone out after we arrived, or the host dropped
+      // offline — a visit with nobody home / unreachable host is pointless, so
+      // recall regardless of the due time.
+      const host = identity.state.peers[visit.peerInstanceId];
+      const hostGone = !host || host.away === true || host.lastSeen < now - cfg.peerTtlMs;
+      const due = visit.auto && visit.autoReturnAt && now >= visit.autoReturnAt;
+      if (due || hostGone) {
+        autoTickBusy = true;
+        try {
+          const result = await recallVisit(visit.peerInstanceId, migrationId);
+          if (result?.ok) {
+            lastActivityAt = Date.now();
+            if (hostGone && !due) identity.addReturnNote(visit.peerName || '邻居', '对方家的孩子不在家，先回来了');
+          }
+        } catch (error) {
+          log('warn', `[dsh-pet-roam] auto return failed: ${error?.message || error}`);
+        } finally {
+          autoTickBusy = false;
+        }
+        return;
+      }
+    }
+    if (identity.state.autoRoam !== true) return;
+    if (identity.state.allowOutgoing === false || identity.state.dndEnabled === true) return;
+    if (visits.length > 0) return;
+    if (currentWorkState() !== 'idle') return;
+    const threshold = Math.max(1, Number(identity.state.autoRoamAfterMinutes) || 30) * 60000;
+    if (now - lastActivityAt < threshold) return;
+    if (!localIds().length) return;
+    const candidates = onlinePeers().filter((p) => p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true);
+    if (!candidates.length) return;
+    const peer = candidates[Math.floor(Math.random() * candidates.length)];
+    autoTickBusy = true;
+    try {
+      const result = await sendVisit(peer.instanceId, undefined, { auto: true });
+      if (result?.ok) {
+        lastActivityAt = Date.now();
+        log('info', `[dsh-pet-roam] auto roam -> ${peer.alias || peer.deviceName}`);
+      }
+    } catch (error) {
+      log('warn', `[dsh-pet-roam] auto roam failed: ${error?.message || error}`);
+    } finally {
+      autoTickBusy = false;
+    }
+  }
+
+  async function sendVisit(peerInstanceId, petIds, options = {}) {
+    if (identity.state.allowOutgoing === false) return { ok: false, reason: 'outgoing-disabled' };
+    if (identity.state.dndEnabled === true) return { ok: false, reason: 'dnd' };
+    const peer = identity.state.peers[peerInstanceId];
+    if (!peer) return { ok: false, reason: 'unknown-peer' };
+    // Pre-check the last-known state: if the neighbor's kid is out, don't even leave home.
+    if (peer.away === true) {
+      identity.addReturnNote(peer.alias || peer.deviceName, 'TA 家的孩子不在家');
+      return { ok: false, reason: 'host-away' };
+    }
+    const available = localIds();
+    const requested = Array.isArray(petIds) && petIds.length ? petIds : available;
+    const ids = requested.filter((id) => available.includes(id));
+    if (!ids.length) return { ok: false, reason: 'no-pets' };
+    const bundle = await transfer.snapshot(ids);
+    const address = peer.lastAddress || peer.addresses?.[0];
+    if (!address) return { ok: false, reason: 'no-address' };
+    const key = identity.peerKey(peerInstanceId);
+    const offer = discovery.signedBase({
+      t: 'offer',
+      migrationId: bundle.migrationId,
+      petIds: bundle.petIds,
+      petNames: bundle.pets.map((p) => p.name || p.id),
+    }, key);
+    const offerRes = await fetch(`http://${address}/roam/offer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(offer),
+    });
+    const offerBody = await offerRes.json();
+    if (offerBody?.accepted !== true) {
+      if (offerBody?.reason === 'host-away') identity.addReturnNote(peer.alias || peer.deviceName, '到了才发现 TA 家的孩子不在家');
+      return { ok: false, reason: offerBody?.reason || 'rejected' };
+    }
+    const transferBody = discovery.signedBase({
+      t: 'transfer',
+      migrationId: bundle.migrationId,
+      bundle,
+    }, key);
+    const transferRes = await fetch(`http://${address}/roam/transfer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(transferBody),
+    });
+    const result = await transferRes.json();
+    if (result?.ok !== true) {
+      if (result?.reason === 'host-away') identity.addReturnNote(peer.alias || peer.deviceName, '到了才发现 TA 家的孩子不在家');
+      return { ok: false, reason: result?.reason || 'transfer-failed' };
+    }
+    const peerName = peer.alias || peer.deviceName;
+    const auto = options?.auto === true;
+    identity.state.outgoingVisits[bundle.migrationId] = {
+      peerInstanceId,
+      peerName,
+      petIds: bundle.petIds,
+      guestIds: result.guestIds,
+      startedAt: Date.now(),
+      auto,
+      autoReturnAt: auto ? Date.now() + Math.max(1, Number(identity.state.autoVisitMinutes) || 20) * 60000 : 0,
+    };
+    identity.state.travelLog.unshift({
+      kind: 'departure',
+      from: identity.state.deviceName,
+      fromInstance: identity.state.instanceId,
+      to: peerName,
+      pets: bundle.petIds,
+      note: `${bundle.petIds.length} 只桌宠去 ${peerName} 串门`,
+      migrationId: bundle.migrationId,
+      auto,
+      at: Date.now(),
+    });
+    identity.state.travelLog = identity.state.travelLog.slice(0, 200);
+    identity.save();
+    identity.bumpFriendship(peerInstanceId, { score: 3, visits: 1 });
+    log('info', `[dsh-pet-roam] visit sent ${bundle.migrationId} -> ${peerName}`);
+    void chat.greetNeighbors(peer, bundle.pets[0]?.name || '桌宠');
+    return { ok: true, migrationId: bundle.migrationId, guestIds: result.guestIds };
+  }
+
+  /**
+   * When a guest arrives, the host's own kid welcomes them and freely picks a
+   * topic to chat about. Only the host schedules this (not the visitor side),
+   * so a visit produces exactly one automatic conversation.
+   */
+  function scheduleVisitChat(info) {
+    if (!info?.sourceInstanceId || !info?.migrationId) return;
+    if (cfg.chatEnabled === false) return;
+    if (visitChatTimers.has(info.migrationId)) return;
+    const timer = setTimeout(() => {
+      visitChatTimers.delete(info.migrationId);
+      void (async () => {
+        try {
+          // The visit may have ended while we were waiting.
+          if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return;
+          if (identity.state.allowIncoming === false || identity.state.dndEnabled === true) return;
+          const res = await chat.startConversation(info.sourceInstanceId, {
+            mode: 'visit',
+            migrationId: info.migrationId,
+          });
+          if (res?.ok) {
+            log('info', `[dsh-pet-roam] visit chat started for ${info.migrationId}: ${String(res.opening || '').slice(0, 60)}`);
+          } else {
+            log('warn', `[dsh-pet-roam] visit chat could not start: ${res?.reason || 'unknown'}`);
+          }
+        } catch (error) {
+          log('warn', `[dsh-pet-roam] visit chat failed: ${error?.message || error}`);
+        }
+      })();
+    }, 4000);
+    timer.unref?.();
+    visitChatTimers.set(info.migrationId, timer);
+  }
+
+  async function recallVisit(peerInstanceId, migrationId) {
+    const peer = identity.state.peers[peerInstanceId];
+    if (!peer) return { ok: false, reason: 'unknown-peer' };
+    const address = peer.lastAddress || peer.addresses?.[0];
+    if (!address) return { ok: false, reason: 'no-address' };
+    const msg = discovery.signedBase({ t: 'recall', migrationId }, identity.peerKey(peerInstanceId));
+    const res = await fetch(`http://${address}/roam/recall`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(msg),
+    });
+    const body = await res.json();
+    if (body?.ok === true) {
+      for (const [id, visit] of Object.entries(identity.state.outgoingVisits)) {
+        if (visit.peerInstanceId === peerInstanceId && (!migrationId || id === migrationId)) {
+          delete identity.state.outgoingVisits[id];
+        }
+      }
+      identity.save();
+      for (const petId of localIds()) {
+        identity.pushBubble({ petId, kind: 'greet', text: '我回来啦～', durationMs: 6000 });
+      }
+    }
+    return body;
+  }
+
+  /** Launch the lightweight Electron helper that draws the pet on the real desktop. */
+  function startDesktopHelper() {
+    if (!cfg.desktopEnabled || helperStopping || helperProc) return;
+    if (process.env.DSH_PET_ROAM_DESKTOP === '0') return;
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return;
+    if (!roamServer?.getPort?.()) return;
+    const electron = resolveElectronBinary();
+    if (!electron) {
+      log('warn', '[dsh-pet-roam] desktop helper skipped: Electron runtime not found; using in-page pet');
+      return;
+    }
+    const env = {
+      ...process.env,
+      DSH_PET_ROAM_LOCAL_URL: `http://127.0.0.1:${roamServer.getPort()}`,
+      DSH_PET_ROAM_LOCAL_TOKEN: desktopToken,
+      DSH_PET_ROAM_WINDOW_FILE: join(dirname(identity.file), 'desktop-window.json'),
+      DSH_PET_ROAM_HELPER_LOG: join(dirname(identity.file), 'desktop.log'),
+    };
+    // Never inherit Node-mode flags from the DSH host process.
+    delete env.ELECTRON_RUN_AS_NODE;
+    let child;
+    try {
+      child = spawn(electron, [join(PACKAGE_ROOT, 'desktop', 'main.cjs')], { env, stdio: 'ignore', detached: false });
+    } catch (error) {
+      log('warn', `[dsh-pet-roam] desktop helper failed to start: ${error?.message || error}`);
+      return;
+    }
+    helperProc = child;
+    helperActive = true;
+    const startupTimer = setTimeout(() => {
+      if (helperProc === child) helperFailures = 0;
+    }, 15000);
+    startupTimer.unref?.();
+    child.once('error', (error) => {
+      clearTimeout(startupTimer);
+      log('warn', `[dsh-pet-roam] desktop helper error: ${error?.message || error}`);
+      if (helperProc === child) {
+        helperProc = null;
+        helperActive = false;
+      }
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(startupTimer);
+      if (helperProc === child) {
+        helperProc = null;
+        helperActive = false;
+      }
+      if (helperStopping) return;
+      helperFailures += 1;
+      if (helperFailures <= 3) {
+        const delay = 5000 * helperFailures;
+        helperRestartTimer = setTimeout(() => {
+          helperRestartTimer = null;
+          startDesktopHelper();
+        }, delay);
+        helperRestartTimer.unref?.();
+        log('warn', `[dsh-pet-roam] desktop helper exited (code=${code}, signal=${signal || ''}); retry in ${delay / 1000}s`);
+      } else {
+        log('warn', '[dsh-pet-roam] desktop helper keeps exiting; falling back to the in-page pet');
+      }
+    });
+    log('info', `[dsh-pet-roam] desktop helper launched: ${electron} pid=${child.pid}`);
+  }
+
+  async function handleControlInner(req, res) {
+    const url = new URL(req.url || '/', 'http://localhost');
+    // webServer prefix routes receive the full request URL (e.g. /dsh-pet-roam/status).
+    const prefix = '/dsh-pet-roam';
+    const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) || '/' : url.pathname;
+    const method = req.method || 'GET';
+    if (method === 'GET' && path.startsWith('/asset/')) {
+      serveAsset(decodeURIComponent(path.slice('/asset/'.length)), req, res);
+      return;
+    }
+    let body = {};
+    if (method === 'POST') {
+      try {
+        body = await readBody(req);
+      } catch (error) {
+        res.writeHead(error.code === 'body-too-large' ? 413 : 400);
+        res.end(JSON.stringify({ ok: false, reason: error.code }));
+        return;
+      }
+    }
+    let payload;
+    if (method === 'GET' && path === '/display') {
+      payload = displayPayload();
+    } else if (method === 'GET' && path === '/journal') {
+      payload = journalPayload();
+    } else if (method === 'GET' && path === '/neighbors') {
+      payload = await neighborsPayload();
+    } else if (method === 'POST' && path === '/neighbors/rename') {
+      const id = typeof body.instanceId === 'string' ? body.instanceId : '';
+      const raw = typeof body.name === 'string' ? body.name : '';
+      if (!identity.state.peers[id]) {
+        payload = { ok: false, reason: 'unknown-neighbor', message: '这位邻居已经不在列表里了' };
+      } else if (/[\x00-\x1f\x7f]/.test(raw)) {
+        payload = { ok: false, reason: 'bad-request', message: '名字不能包含控制字符' };
+      } else {
+        const clean = raw.trim().slice(0, 32);
+        const peer = identity.setPeerAlias(id, clean);
+        payload = { ...(await neighborsPayload()), renamed: { instanceId: id, name: peer.alias || peer.deviceName } };
+      }
+    } else if (method === 'GET' && path === '/status') {
+      payload = {
+        ok: true,
+        instanceId: identity.state.instanceId,
+        deviceName: identity.state.deviceName,
+        httpPort: roamServer?.getPort() || 0,
+        localPetIds: localIds(),
+        localPets: identity.availableLocalPets(),
+        guests: identity.guestPets(),
+        bubbles: identity.activeBubbles(),
+        peers: onlinePeers(),
+        allPeers: Object.values(identity.state.peers),
+        travelLog: identity.state.travelLog,
+        incomingVisits: identity.state.incomingVisits,
+        outgoingVisits: identity.state.outgoingVisits,
+        allowOutgoing: identity.state.allowOutgoing !== false,
+        allowIncoming: identity.state.allowIncoming !== false,
+        autoRoam: identity.state.autoRoam === true,
+        dndEnabled: identity.state.dndEnabled === true,
+        workState: currentWorkState(),
+        petStats: identity.state.petStats,
+        friendships: identity.state.friendships,
+      };
+    } else if (method === 'POST' && path === '/policy') {
+      const next = identity.setPolicy({
+        allowOutgoing: body.allowOutgoing,
+        allowIncoming: body.allowIncoming,
+        autoRoam: body.autoRoam,
+        dndEnabled: body.dndEnabled,
+        workLinkEnabled: body.workLinkEnabled,
+        autoRoamAfterMinutes: body.autoRoamAfterMinutes,
+        autoVisitMinutes: body.autoVisitMinutes,
+        chatMaxRounds: body.chatMaxRounds,
+      });
+      lastActivityAt = Date.now();
+      payload = { ...(await neighborsPayload()), policy: next };
+      // Tell neighbors right away (they will show "暂不接待" without waiting for the next poll).
+      void discovery.probePeers();
+    } else if (method === 'POST' && path === '/self/rename') {
+      const raw = typeof body.name === 'string' ? body.name : '';
+      if (/[\x00-\x1f\x7f]/.test(raw)) {
+        payload = { ok: false, reason: 'bad-request', message: '名字不能包含控制字符' };
+      } else {
+        const renamed = identity.setDeviceName(raw);
+        payload = { ...(await neighborsPayload()), renamed };
+        void discovery.probePeers();
+      }
+    } else if (method === 'POST' && path === '/pet/rename') {
+      const raw = typeof body.name === 'string' ? body.name : '';
+      if (!raw.trim() || /[\x00-\x1f\x7f]/.test(raw) || raw.trim().length > 24) {
+        payload = { ok: false, reason: 'bad-request', message: '宠物名字需为 1–24 个字符，且不含控制字符' };
+      } else {
+        const name = identity.setLocalPetName(raw);
+        payload = { ...(await neighborsPayload()), petName: name };
+        for (const petId of localIds()) {
+          identity.pushBubble({ petId, kind: 'greet', text: `以后叫我${name}～`, durationMs: 5000 });
+        }
+      }
+    } else if (method === 'POST' && path === '/persona') {
+      // Save pet personality, preferred model, and portrait schedule.
+      if (typeof body.personality === 'string') identity.setPersonality(body.personality);
+      if (typeof body.parentTitle === 'string') identity.setParentTitle(body.parentTitle);
+      if (body.model && typeof body.model === 'object') {
+        identity.setFavoriteModel(body.model.provider, body.model.model);
+      }
+      if (body.portrait && typeof body.portrait === 'object') {
+        const patch = {};
+        if (typeof body.portrait.enabled === 'boolean') patch.enabled = body.portrait.enabled;
+        if (body.portrait.summarizeEveryDays !== undefined) patch.summarizeEveryDays = body.portrait.summarizeEveryDays;
+        identity.setPortraitSettings(patch);
+      }
+      payload = { ...(await neighborsPayload()), saved: true };
+    } else if (method === 'POST' && path === '/appearance') {
+      const size = identity.setPetSize(body.petSize);
+      payload = { ...(await neighborsPayload()), saved: true, petSize: size };
+    } else if (method === 'POST' && path === '/parent/title') {
+      const title = identity.setParentTitle(body.title);
+      payload = { ...(await neighborsPayload()), saved: true, parentTitle: title };
+    } else if (method === 'GET' && path === '/kid/memory') {
+      payload = { ok: true, memory: identity.state.kidMemory || [], kidName: identity.state.localPets?.[0]?.name || '大肥鱼', parentTitle: identity.state.parentTitle || '家长' };
+    } else if (method === 'POST' && path === '/kid/memory/clear') {
+      identity.clearKidMemory();
+      payload = { ok: true, memory: [] };
+    } else if (method === 'POST' && path === '/kid/chat') {
+      const res = await chat.kidChat(body.text);
+      if (res?.ok && res.text) {
+        // Let the on-screen kid speak its reply as a bubble too (only if home).
+        const home = localIds();
+        if (home.length) identity.pushBubble({ petId: home[0], kind: 'reply', text: res.text, durationMs: 8000 });
+      }
+      payload = res;
+    } else if (method === 'POST' && path === '/portrait/summarize') {
+      payload = await summarizePortraitNow({ manual: true });
+    } else if (method === 'POST' && path === '/roam') {
+      payload = await sendVisit(body.instanceId, body.petIds);
+    } else if (method === 'POST' && path === '/recall') {
+      payload = await recallVisit(body.instanceId, body.migrationId);
+    } else if (method === 'POST' && path === '/say') {
+      payload = { ok: await chat.sayTo(body.instanceId, body.text, { kind: body.kind }) };
+    } else if (method === 'POST' && path === '/chat') {
+      payload = await chat.startConversation(body.instanceId, body);
+    } else if (method === 'POST' && path === '/greet') {
+      const peer = identity.state.peers[body.instanceId];
+      payload = { ok: peer ? await chat.greetNeighbors(peer, String(body.name || '桌宠')) : false };
+    } else if (method === 'POST' && path === '/poll') {
+      await discovery.probePeers();
+      payload = { ok: true, peers: onlinePeers() };
+    } else {
+      payload = { ok: false, reason: 'not-found' };
+    }
+    const text = JSON.stringify(payload);
+    res.writeHead(payload.ok === false ? 400 : 200, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': Buffer.byteLength(text),
+      'cache-control': 'no-store',
+    });
+    res.end(text);
+  }
+
+  /** Control endpoint: never let an async rejection escape (no unhandled rejections). */
+  async function handleControl(req, res) {
+    try {
+      await handleControlInner(req, res);
+    } catch (error) {
+      log('warn', `[dsh-pet-roam] control request failed: ${error?.message || error}`);
+      if (!res.headersSent) {
+        const body = JSON.stringify({ ok: false, reason: 'internal-error' });
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': Buffer.byteLength(body),
+          'cache-control': 'no-store',
+        });
+        res.end(body);
+      }
+    }
+  }
+
+  ctx.effect(() => {
+    let stopped = false;
+    const disposeWork = registerWorkListeners();
+    const boot = async () => {
+      try {
+        await roamServer.start();
+        discovery.start();
+        startDesktopHelper();
+        autoRoamTimer = setInterval(() => { void autoRoamTick(); }, 30000);
+        autoRoamTimer.unref?.();
+        // Owner portrait: check every 10 minutes whether the configured interval has elapsed.
+        portraitTimer = setInterval(() => { void portraitTick(); }, 600000);
+        portraitTimer.unref?.();
+        setTimeout(() => { void portraitTick(); }, 20000).unref?.();
+        writeBootStatus(identity.file, {
+          ok: true,
+          pets: localIds(),
+          httpPort: roamServer.getPort(),
+        });
+        log('info', `[dsh-pet-roam] ready: ${identity.state.instanceId}, http=${roamServer.getPort()}, pets=${localIds().join(',')}`);
+      } catch (error) {
+        writeBootStatus(identity.file, { ok: false, error: String(error?.message || error) });
+        log('warn', `[dsh-pet-roam] boot failed: ${error?.message || error}`);
+      }
+    };
+    void boot();
+
+    return () => {
+      stopped = true;
+      helperStopping = true;
+      if (helperRestartTimer) {
+        clearTimeout(helperRestartTimer);
+        helperRestartTimer = null;
+      }
+      if (helperProc) {
+        try { helperProc.kill('SIGTERM'); } catch { /* ignore */ }
+        helperProc = null;
+      }
+      helperActive = false;
+      disposeWork();
+      if (autoRoamTimer) {
+        clearInterval(autoRoamTimer);
+        autoRoamTimer = null;
+      }
+      if (portraitTimer) {
+        clearInterval(portraitTimer);
+        portraitTimer = null;
+      }
+      for (const timer of visitChatTimers.values()) clearTimeout(timer);
+      visitChatTimers.clear();
+      for (const entry of workStates.values()) if (entry.timer) clearTimeout(entry.timer);
+      workStates.clear();
+      discovery.stop();
+      void roamServer.stop();
+    };
+  }, 'dsh-pet-roam');
+
+  // Register the control route exactly like dsh-pet did: the webServer
+  // disposer is owned by its own effect so unload removes it safely.
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'prefix',
+        path: '/dsh-pet-roam',
+        handler: (req, res) => {
+          void handleControl(req, res);
+        },
+      }),
+    'dsh-pet-roam: control route',
+  );
+}

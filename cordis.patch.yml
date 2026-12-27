@@ -1,0 +1,24 @@
+# dsh-pet-roam bundle patch.
+# Standalone minimal roaming pet: one plugin row, no embedded or external dsh-pet.
+- insert:
+    - id: dsh-pet-roam
+      name: 'dsh-pet-roam'
+      config:
+        enabled: true
+        desktopEnabled: true
+        discoveryEnabled: true
+        discoveryPort: 7341
+        lanPort: 0
+        discoveryIntervalMs: 10000
+        probeIntervalMs: 45000
+        peerTtlMs: 90000
+        staticPeers: []
+        tailnetImport: true
+        chatEnabled: true
+        autoReply: true
+        workLinkEnabled: true
+        breakReminderMinutes: 45
+        nightSleepEnabled: true
+        maxChatChars: 80
+        minReplyIntervalMs: 60000
+        maxBundleBytes: 2097152

@@ -1,0 +1,16 @@
+# dependencies / build output
+node_modules/
+dist/
+
+# local OS / editor noise
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+
+# local runtime state or credentials (never commit these)
+state.json
+boot.json
+desktop-window.json
+.env
+.env.*
