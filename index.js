@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
+import { SKINS } from './lib/skins.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
@@ -496,6 +497,7 @@ export function apply(ctx, config) {
         instanceId: identity.state.instanceId,
         deviceName: identity.state.deviceName,
         adopted: identity.isAdopted(),
+        skin: identity.petSkin(),
         petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
         kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
         parentTitle: identity.state.parentTitle || '家长',
@@ -511,6 +513,8 @@ export function apply(ctx, config) {
         },
         httpPort: roamServer?.getPort() || 0,
       },
+      // Coat presets for the 毛色 picker (the look itself is the shipped character).
+      skins: SKINS,
       policy: {
         allowOutgoing: identity.state.allowOutgoing !== false,
         allowIncoming: identity.state.allowIncoming !== false,
@@ -1079,7 +1083,10 @@ export function apply(ctx, config) {
       if (identity.isAdopted()) {
         payload = { ok: false, reason: 'already-adopted', message: '家里已经有孩子了' };
       } else {
-        const adopted = identity.adopt(typeof body.name === 'string' ? body.name : '');
+        const adopted = identity.adopt(
+          typeof body.name === 'string' ? body.name : '',
+          typeof body.skin === 'string' ? body.skin : '',
+        );
         if (!adopted.ok) {
           payload = { ...adopted, message: '名字需为 1–24 个字符，且不含控制字符' };
         } else {
@@ -1118,6 +1125,18 @@ export function apply(ctx, config) {
         identity.setPortraitSettings(patch);
       }
       payload = { ...(await neighborsPayload()), saved: true };
+    } else if (method === 'POST' && path === '/pet/skin') {
+      if (!identity.isAdopted()) {
+        payload = { ok: false, reason: 'not-adopted', message: '先领养一个孩子' };
+      } else {
+        const skin = identity.setPetSkin(body.skin);
+        if (!skin) {
+          payload = { ok: false, reason: 'bad-request', message: '没有可换毛色的孩子' };
+        } else {
+          identity.pushBubble({ petId: localIds()[0] || 'main', kind: 'greet', text: '你看我新颜色，好看嘛～', durationMs: 6000 });
+          payload = { ok: true, skin, pet: identity.availableLocalPets()[0] || null };
+        }
+      }
     } else if (method === 'POST' && path === '/appearance') {
       const size = identity.setPetSize(body.petSize);
       payload = { ...(await neighborsPayload()), saved: true, petSize: size };

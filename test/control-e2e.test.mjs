@@ -368,6 +368,7 @@ test('a fresh install stays childless until POST /adopt', async () => {
 
     const again = await call(origin, 'POST', '/dsh-desk-kid/adopt', {});
     assert.equal(again.body.reason, 'already-adopted');
+
   } finally {
     node.child.kill('SIGTERM');
     rmSync(home, { recursive: true, force: true });

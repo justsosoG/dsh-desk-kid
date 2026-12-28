@@ -438,7 +438,7 @@ test('adoption is offered in sidebar + settings, and bubbles render larger', () 
   assert.match(index, /adopted: identity\.isAdopted\(\)/);
   assert.match(index, /return \{ ok: false, reason: 'not-adopted' \}/);
   assert.match(identity, /isAdopted\(\) \{/);
-  assert.match(identity, /adopt\(name\) \{/);
+  assert.match(identity, /adopt\(name, skin\) \{/);
   assert.match(discovery, /hasKid: identity\.state\.adopted !== false/);
   // sidebar: before adoption the row collapses to a single 领养孩子 button
   assert.match(client, /data\.adopted === false/);

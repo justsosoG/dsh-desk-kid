@@ -70,6 +70,8 @@
     pointer-events: none;
     opacity: 0;
     transition: opacity .18s ease;
+    /* Coat colour (lib/skins.js) tints the clip, never the bubble text. */
+    filter: var(--skin-filter, none);
   }
   .dpr-film.is-active {
     opacity: 1;

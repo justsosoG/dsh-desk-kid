@@ -30,6 +30,7 @@
   };
   const ACTION_MS = 10050; // original webm clips are ~10.04s
 
+
   let videoBase = '';
   let manifest = null;
   let currentAnim = '';
@@ -277,6 +278,8 @@
   bridge.onState(function (state) {
     if (!state || !state.pet) return;
     if (state.petSize !== undefined) applyPetSize(state.petSize);
+    // Coat colour (lib/skins.js) tints the clip itself.
+    petEl.style.setProperty('--skin-filter', state.pet.skinFilter || 'none');
     // #pet is scaled by petSize/462, so counter-scale the bubble (capped) to keep its
     // words at a readable on-screen size for small pets too.
     bubbleEl.style.setProperty('--bs', bubbleScale(state.petSize !== undefined ? state.petSize : petSize));

@@ -90,6 +90,7 @@ window.__ModuleLoader__.load({
       const canvasRef = useRef(null);
       const [fallback, setFallback] = useState(false);
       const anim = props.anim;
+      const coat = props.filter || 'none'; // skin tint from lib/skins.js
       useEffect(() => {
         const video = videoRef.current;
         const canvas = canvasRef.current;
@@ -150,11 +151,11 @@ window.__ModuleLoader__.load({
         h('video', {
           ref: videoRef, className: 'dpr-video', autoPlay: true, muted: true, loop: true, playsInline: true,
           preload: 'auto', 'webkit-playsinline': 'true', 'x5-playsinline': 'true',
-          style: { ...layer, opacity: fallback ? 1 : 0.01, ...(fallback ? { mixBlendMode: 'screen' } : {}) },
+          style: { ...layer, filter: coat, opacity: fallback ? 1 : 0.01, ...(fallback ? { mixBlendMode: 'screen' } : {}) },
         }),
         h('canvas', {
           ref: canvasRef, className: 'dpr-video', width: 320, height: 180,
-          style: { ...layer, opacity: fallback ? 0 : 1 },
+          style: { ...layer, filter: coat, opacity: fallback ? 0 : 1 },
         }));
     }
 
@@ -443,7 +444,6 @@ window.__ModuleLoader__.load({
         else if (walkingPet === p.id) anim = ANIM.walk;
         const labelStyle = { fontSize: '12px', fontWeight: 600, color: '#fff', background: 'rgba(20,34,46,.78)', padding: '2px 9px', borderRadius: '999px', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', pointerEvents: 'none', marginTop: '-4px' };
         const bubbleStyle = { maxWidth: '340px', background: '#fff', color: '#16324a', borderRadius: '12px', padding: '9px 13px', fontSize: '16px', lineHeight: 1.5, boxShadow: '0 4px 14px rgba(0,0,0,.18)', marginBottom: '4px', animation: 'dpr-pop .25s ease-out', wordBreak: 'break-word', pointerEvents: 'none' };
-        const video = h(PetCanvas, { key: p.id, anim });
         nodes.push(h('div', {
           key: p.id,
           'data-pet-id': p.id,
@@ -461,7 +461,7 @@ window.__ModuleLoader__.load({
           title: '按住拖动，可以放到任意位置',
         },
         bubble ? h('div', { style: bubbleStyle }, bubble.text) : null,
-        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, video),
+        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, h(PetCanvas, { key: p.id, anim, filter: p.skinFilter })),
         h('div', { style: labelStyle }, p.name)));
       }
       return h(React.Fragment, null, h('style', { key: 'dpr-style' }, OVERLAY_CSS), nodes);
@@ -480,6 +480,16 @@ window.__ModuleLoader__.load({
       return h('button', { type: 'button', role: 'switch', 'aria-checked': checked ? 'true' : 'false', 'aria-label': label, style: track, disabled, onClick: onChange }, h('span', { style: knob }));
     }
 
+    // Coat picker CSS, injected wherever it is used (the sidebar row and the settings
+    // section are mounted independently of each other).
+    const ADOPT_CSS = [
+      '.dpr-adopt-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}',
+      '.dpr-swatch{width:30px;height:30px;border-radius:50%;border:2px solid transparent;cursor:pointer;color:#fff;font-size:13px;font-weight:700;line-height:1;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 1px 4px rgba(0,0,0,.22)}',
+      '.dpr-swatch:hover{transform:scale(1.08)}',
+      '.dpr-swatch.is-on{border-color:var(--dsw-alias-label-primary,#222)}',
+      '.dpr-swatch:disabled{opacity:.5;cursor:not-allowed}',
+    ].join('\n');
+
     function RoamSettings() {
       const [data, setData] = useState(null);
       const [error, setError] = useState('');
@@ -495,6 +505,8 @@ window.__ModuleLoader__.load({
       const [sizeDraft, setSizeDraft] = useState(462);
       const [parentTitleDraft, setParentTitleDraft] = useState('家长');
       const [adoptName, setAdoptName] = useState(''); // name for the kid being adopted
+      const [skinDraft, setSkinDraft] = useState('');
+      const [skinList, setSkinList] = useState([]);
       const [personaInit, setPersonaInit] = useState(false);
       const alive = useRef(true);
 
@@ -508,6 +520,7 @@ window.__ModuleLoader__.load({
           if (alive.current) setError(e.message || String(e));
         }
       }, []);
+
 
       useEffect(() => {
         alive.current = true;
@@ -526,9 +539,34 @@ window.__ModuleLoader__.load({
         setPortraitDraft(ps.portrait?.text || '');
         setPortraitDays(Number(ps.portrait?.summarizeEveryDays) || 7);
         setSizeDraft(Number(data.appearance?.petSize) || 462);
+        setSkinDraft(data.self?.skin || 'azure');
+        if (Array.isArray(data.skins)) setSkinList(data.skins);
         setParentTitleDraft(ps.parentTitle || data.self?.parentTitle || '家长');
         setPersonaInit(true);
       }, [data, personaInit]);
+
+      const applySkin = async (id) => {
+        setBusy('skin:' + id); setError(''); setMessage('');
+        try {
+          const r = await api('/pet/skin', 'POST', { skin: id });
+          setSkinDraft(r.skin);
+          setMessage('毛色换好了，看看我～');
+          await load();
+        } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
+      };
+
+      const doAdopt = async () => {
+        setBusy('adopt'); setError(''); setMessage('');
+        try {
+          const draft = adoptName.trim();
+          const r = await api('/adopt', 'POST', draft ? { name: draft } : {});
+          if (r && r.ok) {
+            setMessage('「' + r.kidName + '」到家啦，现在就在你屏幕上。');
+            setAdoptName('');
+          } else setError('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
+        } catch (e) { setError('领养失败：' + (e.message || String(e))); }
+        finally { setBusy(''); await load(); }
+      };
 
       const togglePolicy = async (key) => {
         if (!data) return;
@@ -708,19 +746,6 @@ window.__ModuleLoader__.load({
         } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
       };
 
-      const doAdopt = async () => {
-        setBusy('adopt'); setError(''); setMessage('');
-        try {
-          const draft = adoptName.trim();
-          const r = await api('/adopt', 'POST', draft ? { name: draft } : {});
-          if (r && r.ok) {
-            setMessage('「' + r.kidName + '」到家啦，现在就在你屏幕上。');
-            setAdoptName('');
-          } else setError('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
-        } catch (e) { setError('领养失败：' + (e.message || String(e))); }
-        finally { setBusy(''); await load(); }
-      };
-
       if (!data) {
         return h('div', { style: S.root },
           error ? h('div', { style: S.err }, '读取邻居失败：' + error) : h('div', { style: S.muted }, '正在读取邻居…'),
@@ -830,10 +855,23 @@ window.__ModuleLoader__.load({
           modelSelect),
         h('div', { style: S.actions },
           h('button', { style: S.btnPrimary, disabled: busy === 'persona', onClick: savePersona }, busy === 'persona' ? '保存中…' : '保存人格与模型')),
+        h('div', { style: S.nameRow },
+          h('span', { style: S.name }, '毛色'),
+          h('span', { style: S.muted }, '给她换一身颜色，115 个动作全都跟着变色')),
+        h('div', { style: S.nameRow }, skinList.map((x) => h('button', {
+          key: x.id,
+          type: 'button',
+          className: 'dpr-swatch' + (x.id === skinDraft ? ' is-on' : ''),
+          style: { background: x.accent },
+          title: x.name + ' · ' + x.hint,
+          'aria-label': x.name,
+          disabled: busy.indexOf('skin:') === 0,
+          onClick: () => applySkin(x.id),
+        }, x.id === skinDraft ? '✓' : ''))),
         h('div', { style: S.row },
           h('div', { style: S.nameRow },
             h('span', { style: S.name }, '形象大小'),
-            h('span', { style: S.muted }, '拖动滑块调整大肥鱼在桌面 / 网页里的显示大小')),
+            h('span', { style: S.muted }, '拖动滑块调整孩子在桌面 / 网页里的显示大小')),
           h('div', { style: S.actions },
             h('input', {
               type: 'range', min: 260, max: 720, step: 20, value: sizeDraft,
@@ -998,7 +1036,7 @@ window.__ModuleLoader__.load({
       if (data.self && data.self.adopted === false) {
         const adoptCard = h('div', { style: S.card },
           h('div', { style: S.row }, h('span', { style: S.subTitle }, '领养一个孩子')),
-          h('div', { style: S.muted }, '装好插件后家里还没有小孩。领养一个，它会立刻出现在屏幕上：自己走动、跟邻居家的孩子串门、跟你聊悄悄话。'),
+          h('div', { style: S.muted }, '装好插件后家里还没有小孩。挑一个形象（十二生肖拟人，或原版大肥鱼），它会立刻出现在屏幕上：自己走动、跟邻居家的孩子串门、跟你聊悄悄话。'),
           h('div', { style: S.row },
             h('input', {
               style: S.input, type: 'text', maxLength: 24, placeholder: '给孩子起个名字（留空则叫「大肥鱼」）',
@@ -1006,6 +1044,7 @@ window.__ModuleLoader__.load({
             }),
             h('button', { style: S.btnPrimary, disabled: busy === 'adopt', onClick: doAdopt }, busy === 'adopt' ? '正在领养…' : '🍼 领养孩子')));
         return h('div', { style: S.root },
+          h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS),
           header,
           message ? h('div', { style: S.ok }, message) : null,
           error ? h('div', { style: S.err }, error) : null,
@@ -1014,6 +1053,7 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { style: S.root },
+        h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS),
         header,
         message ? h('div', { style: S.ok }, message) : null,
         error ? h('div', { style: S.err }, error) : null,
@@ -1270,7 +1310,7 @@ window.__ModuleLoader__.load({
         setBusy(true);
         try {
           const r = await api('/adopt', 'POST', {});
-          if (r && r.ok) showMessage('「' + (r.kidName || '孩子') + '」到家啦，跟 TA 打个招呼吧～');
+          if (r && r.ok) showMessage('「' + (r.kidName || '大肥鱼') + '」到家啦，跟 TA 打个招呼吧～');
           else showMessage('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
         } catch (e) {
           showMessage('领养失败：' + (e && e.message ? e.message : e));
@@ -1284,13 +1324,12 @@ window.__ModuleLoader__.load({
         const adoptBtn = h('button', {
           type: 'button',
           className: 'dpr-adopt' + (wide ? '' : ' is-rail'),
-          disabled: busy,
           title: '领养一个孩子：它会出现在屏幕上，能走动、能跟邻居家的孩子串门',
           'aria-label': '领养孩子',
           onClick: adopt,
         }, busy ? '正在领养…' : (wide ? '🍼 领养孩子' : '🍼'));
         return h(React.Fragment, null,
-          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS),
+          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS),
           h('div', { className: 'dpr-home-act' + (wide ? '' : ' is-rail') }, children,
             h('div', { className: 'dpr-home-row' }, adoptBtn),
             message
@@ -1338,12 +1377,12 @@ window.__ModuleLoader__.load({
 
       if (!wide) {
         return h(React.Fragment, null,
-          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS),
+          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS),
           h('div', { className: 'dpr-home-act is-rail' }, children,
             h('div', { className: 'dpr-home-row' }, goBtn, chatBtn)));
       }
       return h(React.Fragment, null,
-        h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS),
+        h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS),
         h('div', { className: 'dpr-home-act' },
           h('div', { className: 'dpr-home-act-children' }, children),
           h('div', { className: 'dpr-home-row' }, goBtn, chatBtn),
