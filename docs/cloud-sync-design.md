@@ -9,7 +9,7 @@
 | 账号 | **用户名 + 密码** | 注册即为该账号生成加密密钥材料；服务器只存验证值与密文 |
 | 账号下孩子数 | **1 个** | 一个账号只有一个孩子槽位（与原「一家只一个孩子」一致） |
 | 加密 | **端到端加密（E2EE）** | 密码派生两把钥匙：`authKey` 给服务器验证、`encKey` 只留在客户端；孩子内容服务端只见密文 |
-| 换机后的旧机器 | **自动退养** | 新机接管租约后，旧机下一次上线即收到 `not-home`：清空孩子数据、`adopted=false`、提示「yoyo 已经搬到新家了」，可再领养新孩子 |
+| 换机后的旧机器 | **自动退养** | 新机接管租约后，旧机下一次上线即收到 `not-home`：清空孩子数据、`adopted=false`、提示「小豆 已经搬到新家了」，可再领养新孩子 |
 | 形态 | **单写 + 云备份 + 搬家**，不是多端实时同步 | 云端从不主动改本地；同一时刻只有一台机器（住户 `homeDeviceId`）能上传 |
 | 服务端 | Node（零依赖，沿用插件技术栈）+ SQLite | 部署在 PVE 上的一台小 VM/LXC；只绑内网，经家庭网关 HTTPS 反代 |
 
@@ -180,7 +180,7 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 
 1. 清空孩子数据：`localPets`（回默认占位但 `adopted=false`）、`kidMemory`、`portrait`、`petStats`、`friendships`、`travelLog`、`tokenStats`、`personality`、`parentTitle`、`adopted/adoptedAt`；停止该孩子的气泡/定时任务；
 2. 保留设备本身：密钥、`peers`、设备偏好、登录态（可继续看云端状态）；
-3. 弹一次提示并写日志：「yoyo 已经搬到新家了（已在新电脑上恢复），这台电脑已退养」；之后可以领养新孩子。
+3. 弹一次提示并写日志：「小豆 已经搬到新家了（已在新电脑上恢复），这台电脑已退养」；之后可以领养新孩子。
 4. 不保留只读副本（遵守「一个孩子只住一台机器」）；以后可另做「导出纪念」。
 
 ### 7.4 并发与 409
@@ -199,7 +199,7 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 
 1. 新机器装好插件（首次领养界面有「登录账号，从云端恢复」入口；设置里也能进）。
 2. 登录 → `GET /v1/kid`：返回 `{kidName, species, memoryCount, journalCount, updatedAt, homeDeviceId, homeDeviceName}`。
-3. 弹出确认：**「yoyo 现在住在『MacBook』（上次备份 12:30）。恢复到这台电脑，会把 yoyo 从那台电脑搬过来（那台会自动退养）。」** → 确认。
+3. 弹出确认：**「小豆 现在住在『MacBook』（上次备份 12:30）。恢复到这台电脑，会把 小豆 从那台电脑搬过来（那台会自动退养）。」** → 确认。
 4. `POST /v1/kid/claim {mode:'restore', leaseEpoch}` → 返回 blob；客户端用 `encKey` 解密，校验 AAD（kidId/revision/schemaVersion），跑 schema 迁移 → 写入本地（第 3 节字段）；`cloud.json` 记录 `kidId, lastRevision`。
 5. 新机从此是住户，开始正常备份。恢复失败（解密失败/格式迁移异常）→ 本地不做任何修改，报错。
 
@@ -215,7 +215,7 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 ### 8.5 账号已有孩子时又在本机领养
 
 登录状态下领养 → 若云端已有孩子，先弹窗：
-- 「把云端的 yoyo 恢复到这台」（= claim，接管）
+- 「把云端的 小豆 恢复到这台」（= claim，接管）
 - 「不恢复，我要领养新孩子」→ 本地可先领养，但**不自动覆盖云端**；要替换云端档案需二次确认（替换会删掉旧孩子的云备份）。
 
 ### 8.6 恢复后好友/邻居
@@ -244,7 +244,7 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 - **首次领养入口**：「🍼 领养孩子」+ 次级入口「已有账号？登录，从云端恢复孩子」。
 - **设置 → 谁家小孩 → 一张「云端备份」卡片**：登录/退出账号；状态行（已同步·上次时间 / 待上传 / 失败原因）；「立即备份」；「换机搬家」（生成迁移码，P2）；「云端快照」（列表 + 恢复）；「删除云端档案」；「旧电脑接管提醒」。
 - 恢复时二次确认弹窗（写明会从哪台电脑搬走）。
-- 旧机被搬走：一次性气泡/通知「yoyo 已经搬到新家了」。
+- 旧机被搬走：一次性气泡/通知「小豆 已经搬到新家了」。
 
 ## 11. 服务端部署（家庭 PVE）
 

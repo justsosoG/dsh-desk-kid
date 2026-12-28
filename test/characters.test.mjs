@@ -15,8 +15,8 @@ test('character registry only ships the original pack', () => {
   assert.equal(DEFAULT_CHARACTER, 'whale');
   assert.equal(characterPack('whale'), 'actions');
   assert.equal(characterById('nope').id, DEFAULT_CHARACTER);
-  // Unknown / retired ids (e.g. a guest from an older build carrying yoyo) coerce to the original.
-  assert.equal(normalizeCharacter('yoyo'), DEFAULT_CHARACTER);
+  // Unknown ids (e.g. a guest from an older build) coerce to the original.
+  assert.equal(normalizeCharacter('bogus'), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter('../../etc'), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter(''), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter(undefined), DEFAULT_CHARACTER);
@@ -31,13 +31,13 @@ test('the look travels with the pet record', () => {
   const legacy = publicPet({ id: 'main', name: '大肥鱼' });
   assert.equal(legacy.species, DEFAULT_CHARACTER);
   assert.equal(legacy.pack, 'actions');
-  // Pets still carrying the retired yoyo id fall back to the original pack.
-  const retired = publicPet({ id: 'main', name: '悠悠', species: 'yoyo' });
-  assert.equal(retired.species, DEFAULT_CHARACTER);
-  assert.equal(retired.pack, 'actions');
+  // A pet carrying an unknown species falls back to the original pack.
+  const unknown = publicPet({ id: 'main', name: '悠悠', species: 'unicorn' });
+  assert.equal(unknown.species, DEFAULT_CHARACTER);
+  assert.equal(unknown.pack, 'actions');
 });
 
-test('only the original 115-action pack ships (the heavy yoyo pack is gone)', () => {
+test('only the original 115-action pack ships', () => {
   const assetsDir = join(import.meta.dirname, '..', 'assets');
   const original = readdirSync(join(assetsDir, 'actions')).filter((f) => f.endsWith('.webm')).sort();
   assert.equal(original.length, 115, 'the original pack is the reference');
@@ -52,7 +52,9 @@ test('only the original 115-action pack ships (the heavy yoyo pack is gone)', ()
       .concat(...(manifest.categories || []).map((x) => x.actions || []));
     for (const file of listed) assert.ok(files.includes(file), `${c.id}: manifest lists ${file}`);
   }
-  assert.equal(existsSync(join(assetsDir, 'actions-yoyo')), false, 'the second pack stays out of the install');
+  // Nothing but the original pack and its notice ships in assets/ (an extra pack would
+  // make every install bigger).
+  assert.deepEqual(readdirSync(assetsDir).sort(), ['NOTICE.md', 'actions']);
 });
 
 test('identity stores and switches the local kid character', () => {
@@ -68,8 +70,8 @@ test('identity stores and switches the local kid character', () => {
     assert.equal(store.setPetSpecies('whale'), 'whale');
     assert.equal(store.petSpecies(), 'whale');
     assert.equal(store.availableLocalPets()[0].pack, 'actions');
-    // A retired / junk id is coerced to the default rather than trusted.
-    assert.equal(store.setPetSpecies('yoyo'), DEFAULT_CHARACTER);
+    // A junk id is coerced to the default rather than trusted.
+    assert.equal(store.setPetSpecies('unicorn'), DEFAULT_CHARACTER);
     const again = new IdentityStore(join(home, 'state.json'));
     assert.equal(again.petSpecies(), DEFAULT_CHARACTER);
     assert.equal(store.setPetSpecies('bogus'), DEFAULT_CHARACTER);
