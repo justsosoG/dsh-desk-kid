@@ -90,3 +90,21 @@ test('feeding bumps affection; friendship scores map to titles and keep counters
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('bubble duration scales with text length and never falls below the request', async () => {
+  const { bubbleDuration, IdentityStore } = await import('../lib/identity.js');
+  assert.ok(bubbleDuration('我回来啦～') >= 4500, 'short line has a floor');
+  const long = '爸爸我先去 pet-roam-test 家找小伙伴玩啦，就去拼拼图吃点小零食，玩一会儿就回来，你别担心我呀！';
+  assert.ok(bubbleDuration(long) > bubbleDuration('拜拜'), 'longer text stays longer');
+  assert.ok(bubbleDuration(long) <= 15000, 'capped');
+  const dir = mkdtempSync(join(tmpdir(), 'roam-bubble-'));
+  try {
+    const store = new IdentityStore(join(dir, 'state.json'));
+    const b = store.pushBubble({ petId: 'main', text: long, kind: 'farewell', durationMs: 2600 });
+    assert.ok(b.expiresAt - b.createdAt >= bubbleDuration(long), 'never shorter than requested-vs-length max');
+    const short = store.pushBubble({ petId: 'main', text: '早', kind: 'greet', durationMs: 9000 });
+    assert.ok(short.expiresAt - short.createdAt >= 9000, 'respects a longer explicit request');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

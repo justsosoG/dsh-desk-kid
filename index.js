@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
-import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir } from './lib/identity.js';
+import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
@@ -775,9 +775,11 @@ export function apply(ctx, config) {
     const leavingId = ids[0];
     try {
       const bye = await chat.farewellLine(farewellName);
-      departing = { petId: leavingId, targetName: farewellName, until: Date.now() + 2800 };
-      identity.pushBubble({ petId: leavingId, kind: 'farewell', text: bye, durationMs: 2600 });
-      await new Promise((resolve) => setTimeout(resolve, 2300));
+      const byeMs = bubbleDuration(bye);
+      departing = { petId: leavingId, targetName: farewellName, until: Date.now() + byeMs + 800 };
+      identity.pushBubble({ petId: leavingId, kind: 'farewell', text: bye, durationMs: byeMs });
+      // Linger long enough to read the goodbye before the kid actually leaves.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(byeMs, 6000)));
     } catch { /* ritual is cosmetic; still attempt the visit */ }
     const key = identity.peerKey(peerInstanceId);
     const offer = discovery.signedBase({
