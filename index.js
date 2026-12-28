@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { SKINS } from './lib/skins.js';
-import { CHARACTERS, characterPack, normalizeCharacter } from './lib/characters.js';
+import { CHARACTERS, characterPack, enabledCharacters, normalizeCharacter } from './lib/characters.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
@@ -562,7 +562,7 @@ export function apply(ctx, config) {
       },
       // Coat presets for the 毛色 picker (the look itself is the shipped character).
       skins: SKINS,
-      characters: CHARACTERS,
+      characters: enabledCharacters(),
       policy: {
         allowOutgoing: identity.state.allowOutgoing !== false,
         allowIncoming: identity.state.allowIncoming !== false,
@@ -679,6 +679,9 @@ export function apply(ctx, config) {
       desktopActive: helperActive,
       // Data for the native pet's right-click "出去玩" submenu.
       canGoOut: identity.state.allowOutgoing !== false && !dnd && localIds().length > 0,
+      // Known neighbours (online or not): the sidebar only offers "邀请邻居" when this
+      // is 0, so an offline friend still reads as "出门" rather than "去邀请邻居".
+      knownNeighbors: Object.keys(identity.state.peers || {}).length,
       neighbors: Object.values(identity.state.peers)
         .filter((p) => p.lastSeen >= cutoff)
         .map((p) => ({
