@@ -501,18 +501,21 @@ test('sending a guest home is reachable from settings, the sidebar tooltip and t
   assert.match(main, /localAction\('\/local\/send-home'/);
 });
 
-test('with no neighbour at all the go-out button invites one and copies the install guide', () => {
+test('with no neighbour online the go-out button invites one and copies the install guide', () => {
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  // host: tells the sidebar how many neighbours are known (online or not)
+  // host still reports how many neighbours are known (useful for other UI / diagnostics)
   assert.match(index, /knownNeighbors: Object\.keys\(identity\.state\.peers \|\| \{\}\)\.length/);
-  // state machine: invite only when nobody is online AND nobody was ever discovered
-  assert.match(client, /const knownNeighbors = data && Number\.isFinite\(data\.knownNeighbors\) \? data\.knownNeighbors : neighbors\.length;/);
-  assert.match(client, /const invite = !isAway && !hostingWho && neighbors\.length === 0 && knownNeighbors === 0;/);
+  // state machine: invite whenever nobody is online — never discovered OR merely offline
+  assert.match(client, /const invite = !isAway && !hostingWho && neighbors\.length === 0;/);
+  assert.doesNotMatch(client, /neighbors\.length === 0 && knownNeighbors === 0/);
   assert.match(client, /: invite \? '去邀请邻居' : '别老待在家里';/);
   assert.match(client, /const disabled = Boolean\(busy \|\| !data \|\| \(!isAway && !invite && !canGoOut\)\);/);
-  // an offline friend is not "no neighbour": still grey with its own reason
-  assert.match(client, /knownNeighbors > 0 \? '邻居暂时不在线，等 TA 上线就能一起玩' : '附近没有可以串门的邻居'/);
+  // a visiting kid whose neighbour already went offline still counts as 有朋友在家做客
+  assert.match(client, /const guestsHere = data && Array\.isArray\(data\.guests\) \? data\.guests : \[\];/);
+  assert.match(client, /: guestsHere\.length\s*\n\s*\? \(guestsHere\[0\]\.originalName \|\| guestsHere\[0\]\.name \|\| '小客人'\)/);
+  // online-but-unavailable neighbours keep the grey state with their own reasons
+  assert.match(client, /neighbors\.some\(\(n\) => n && n\.away\) \? '邻居家的孩子不在家，等 TA 回来再去' : '邻居暂时不接待（没开「允许别人来串门」，或还没领养孩子）'/);
   // the invite text is a complete install guide, ready to paste
   assert.match(client, /const INVITE_URL = 'https:\/\/github\.com\/justsosoG\/dsh-desk-kid';/);
   assert.match(client, /const INVITE_TEXT = \[/);

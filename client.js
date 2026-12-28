@@ -1372,13 +1372,19 @@ window.__ModuleLoader__.load({
       // A neighbour kid sitting in our living room is the usual reason the button is
       // grey: both houses would be empty, so the kids still would not meet.
       const hosting = neighbors.filter((n) => n && n.hosting);
-      const hostingWho = hosting.length ? (hosting[0].hostingName || hosting[0].kidName || hosting[0].name) : '';
-      // No neighbour at all (nobody online and nobody ever discovered): instead of a dead
-      // grey 别老待在家里, the button turns into an invitation that copies the install
-      // instructions for the parent to forward. A known-but-offline friend keeps the
-      // normal grey state.
-      const knownNeighbors = data && Number.isFinite(data.knownNeighbors) ? data.knownNeighbors : neighbors.length;
-      const invite = !isAway && !hostingWho && neighbors.length === 0 && knownNeighbors === 0;
+      // A visiting kid's neighbour may already have gone offline (its heartbeat is stale)
+      // while the guest is still on screen — fall back to the guest record itself so the
+      // button still reads 有朋友在家做客 instead of offering an invitation.
+      const guestsHere = data && Array.isArray(data.guests) ? data.guests : [];
+      const hostingWho = hosting.length
+        ? (hosting[0].hostingName || hosting[0].kidName || hosting[0].name)
+        : guestsHere.length
+          ? (guestsHere[0].originalName || guestsHere[0].name || '小客人')
+          : '';
+      // Nobody to go play with right now (no neighbour online — whether none was ever
+      // discovered or they are simply offline): instead of a dead grey 别老待在家里 the
+      // button becomes an invitation that copies the install guide for the parent.
+      const invite = !isAway && !hostingWho && neighbors.length === 0;
       const title = isAway ? '叫孩子回家吃饭' : hostingWho ? '有朋友在家做客' : invite ? '去邀请邻居' : '别老待在家里';
       const disabled = Boolean(busy || !data || (!isAway && !invite && !canGoOut));
       const anyHomeNeighbor = neighbors.some((n) => n && n.accepting);
@@ -1386,7 +1392,7 @@ window.__ModuleLoader__.load({
         : isAway ? '把孩子叫回家吃饭'
           : invite ? '把安装方法复制下来，发给朋友也装一个，就能一起串门啦'
             : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
-              : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了。在「谁家小孩 → 有客人在家」里可以送 TA 回家' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : knownNeighbors > 0 ? '邻居暂时不在线，等 TA 上线就能一起玩' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
+              : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了。在「谁家小孩 → 有客人在家」里可以送 TA 回家' : neighbors.some((n) => n && n.away) ? '邻居家的孩子不在家，等 TA 回来再去' : '邻居暂时不接待（没开「允许别人来串门」，或还没领养孩子）') : '让孩子出去找邻居玩';
       const kidName = (data && data.kidName) || '大肥鱼';
       const parentTitle = (data && data.parentTitle) || '家长';
       const showMessage = (text) => {
