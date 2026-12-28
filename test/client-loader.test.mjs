@@ -469,3 +469,12 @@ test('the sidebar explains "greyed out" when a neighbour kid is visiting us', ()
   assert.match(client, /正在你家做客——你出门的话两家都空了/);
   assert.match(client, /正在你家做客'\)/);
 });
+
+test('the go-out button renames itself while a friend is visiting', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  assert.match(client, /const title = isAway \? '叫孩子回家吃饭' : hostingWho \? '有朋友在家做客' : '别老待在家里';/);
+  assert.match(client, /isAway \? '🏠' : hostingWho \? '🧒' : '🚶'/);
+  // hostingWho must be computed before it is used in the label
+  const src = client.slice(client.indexOf('const canGoOut = Boolean'));
+  assert.ok(src.indexOf('const hostingWho =') < src.indexOf('const title ='), 'declaration order');
+});

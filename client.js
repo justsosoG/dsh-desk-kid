@@ -1292,13 +1292,13 @@ window.__ModuleLoader__.load({
       const neighbors = data && Array.isArray(data.neighbors) ? data.neighbors : [];
       const eligible = neighbors.filter((n) => n && n.accepting && !n.away);
       const canGoOut = Boolean(data && data.canGoOut && eligible.length > 0);
-      const title = isAway ? '叫孩子回家吃饭' : '别老待在家里';
-      const disabled = Boolean(busy || !data || (!isAway && !canGoOut));
-      const anyHomeNeighbor = neighbors.some((n) => n && n.accepting);
       // A neighbour kid sitting in our living room is the usual reason the button is
       // grey: both houses would be empty, so the kids still would not meet.
       const hosting = neighbors.filter((n) => n && n.hosting);
       const hostingWho = hosting.length ? (hosting[0].hostingName || hosting[0].kidName || hosting[0].name) : '';
+      const title = isAway ? '叫孩子回家吃饭' : hostingWho ? '有朋友在家做客' : '别老待在家里';
+      const disabled = Boolean(busy || !data || (!isAway && !canGoOut));
+      const anyHomeNeighbor = neighbors.some((n) => n && n.accepting);
       const reason = !data ? '正在读取孩子状态…'
         : isAway ? '把孩子叫回家吃饭'
           : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
@@ -1371,7 +1371,7 @@ window.__ModuleLoader__.load({
         title: reason,
         'aria-label': label,
         onClick: act,
-      }, wide ? label : (isAway ? '🏠' : '🚶'));
+      }, wide ? label : (isAway ? '🏠' : hostingWho ? '🧒' : '🚶'));
       const chatBtn = h('button', {
         type: 'button',
         className: 'dpr-home-half' + (wide ? '' : ' is-rail'),
