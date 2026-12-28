@@ -1010,7 +1010,8 @@ window.__ModuleLoader__.load({
               n.chatMaxRounds ? h('span', { style: S.muted, title: '对方设置的每次对话最多几轮；整体上限取双方较小值' }, '对话上限 ' + n.chatMaxRounds + ' 轮') : null,
               n.customName ? h('span', { style: S.muted }, '机器名：' + n.deviceName) : null,
               n.petCount ? h('span', { style: S.muted }, n.petCount + ' 只桌宠') : null,
-              n.hasKid === false ? h('span', { style: S.muted }, '这家还没领养孩子') : null),
+              n.hasKid === false ? h('span', { style: S.muted }, '这家还没领养孩子') : null,
+              n.hosting ? h('span', { style: S.badgeGo }, (n.hostingName || 'TA') + ' 正在你家做客') : null),
             h('div', { style: S.actions }, renameBtn,
               n.online ? h('button', { style: S.btn, disabled: busy === 'chat:' + n.instanceId, onClick: () => chatWith(n) }, busy === 'chat:' + n.instanceId ? '发起中…' : '聊两句') : null,
               goBtn)),
@@ -1294,10 +1295,14 @@ window.__ModuleLoader__.load({
       const title = isAway ? '叫孩子回家吃饭' : '别老待在家里';
       const disabled = Boolean(busy || !data || (!isAway && !canGoOut));
       const anyHomeNeighbor = neighbors.some((n) => n && n.accepting);
+      // A neighbour kid sitting in our living room is the usual reason the button is
+      // grey: both houses would be empty, so the kids still would not meet.
+      const hosting = neighbors.filter((n) => n && n.hosting);
+      const hostingWho = hosting.length ? (hosting[0].hostingName || hosting[0].kidName || hosting[0].name) : '';
       const reason = !data ? '正在读取孩子状态…'
         : isAway ? '把孩子叫回家吃饭'
           : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
-            : eligible.length === 0 ? (anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
+            : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了，先送 TA 回家吧' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
       const kidName = (data && data.kidName) || '大肥鱼';
       const parentTitle = (data && data.parentTitle) || '家长';
       const showMessage = (text) => {

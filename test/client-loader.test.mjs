@@ -459,3 +459,13 @@ test('adoption is offered in sidebar + settings, and bubbles render larger', () 
   assert.match(renderer, /function bubbleScale/);
   assert.match(renderer, /setProperty\('--bs'/);
 });
+
+test('the sidebar explains "greyed out" when a neighbour kid is visiting us', () => {
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  assert.match(index, /const visitingFrom = new Set\(\(identity\.state\.guests \|\| \[\]\)\.map\(\(g\) => g\.fromInstanceId\)\)/);
+  assert.match(index, /hosting: visitingFrom\.has\(p\.instanceId\)/);
+  assert.match(index, /hostingName: \(identity\.state\.guests \|\| \[\]\)\.find/);
+  assert.match(client, /正在你家做客——你出门的话两家都空了/);
+  assert.match(client, /正在你家做客'\)/);
+});

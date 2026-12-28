@@ -605,6 +605,10 @@ export function apply(ctx, config) {
   function displayPayload() {
     const cutoff = Date.now() - cfg.peerTtlMs;
     const dnd = identity.state.dndEnabled === true;
+    // Whose kid is sitting in our living room right now: sending ours out while their
+    // kid is here would leave both houses empty, so the button greys out — and the
+    // sidebar should say exactly that instead of a vague "not accepting".
+    const visitingFrom = new Set((identity.state.guests || []).map((g) => g.fromInstanceId));
     return {
       ok: true,
       deviceName: identity.state.deviceName,
@@ -629,6 +633,8 @@ export function apply(ctx, config) {
           kidName: p.hasKid === false ? '' : (p.kidName || ''),
           accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true && p.hasKid !== false,
           away: p.away === true,
+          hosting: visitingFrom.has(p.instanceId),
+          hostingName: (identity.state.guests || []).find((g) => g.fromInstanceId === p.instanceId)?.name || '',
         })),
       workState: currentWorkState(),
       dndEnabled: dnd,
