@@ -11,6 +11,8 @@ import { esc, loginPage, dashboardPage, type DashboardData } from '../admin/view
 
 const B = config.basePath;
 const redirect = (reply: any, to: string) => reply.code(302).header('location', to).send('');
+/** Server-rendered HTML (Fastify would otherwise send strings as text/plain). */
+const html = (reply: any, body: string, code = 200) => reply.code(code).type('text/html; charset=utf-8').header('cache-control', 'no-store').send(body);
 function ipOf(req: any): string {
   return String(req.headers?.['x-forwarded-for'] || req.headers?.['x-real-ip'] || req.ip || 'unknown').split(',')[0].trim().slice(0, 64);
 }
@@ -61,22 +63,22 @@ async function buildDashboard(opts: { notice?: string; error?: string; cosTest?:
 export async function registerAdmin(app: FastifyInstance): Promise<void> {
   app.get('/admin', async (req, reply) => {
     const admin = await adminFromRequest(req);
-    if (!admin) return reply.header('cache-control', 'no-store').send(loginPage(B));
+    if (!admin) return html(reply, loginPage(B));
     const q = (req.query || {}) as any;
-    return reply.header('cache-control', 'no-store').send(await buildDashboard({ adminUsername: admin.username, notice: typeof q.notice === 'string' ? q.notice.slice(0, 60) : '' }));
+    return html(reply, await buildDashboard({ adminUsername: admin.username, notice: typeof q.notice === 'string' ? q.notice.slice(0, 60) : '' }));
   });
 
   app.post('/admin/login', async (req, reply) => {
     const ip = ipOf(req);
-    if (!allowed(`adminlogin:${ip}`, 30, 10 * 60_000)) return reply.code(429).send(loginPage(B, '尝试次数过多，请稍后再试'));
-    if (!sameOrigin(req)) return reply.code(403).send(loginPage(B, '来源不被允许'));
+    if (!allowed(`adminlogin:${ip}`, 30, 10 * 60_000)) return html(reply, loginPage(B, '尝试次数过多，请稍后再试'), 429);
+    if (!sameOrigin(req)) return html(reply, loginPage(B, '来源不被允许'), 403);
     const body = (req.body || {}) as any;
     const username = String(body.username || '').trim();
     const password = String(body.password || '');
     const row: any = await queryOne('SELECT id, username, password_hash FROM admins WHERE username=?', [username]);
     if (!row || !verifyPassword(password, row.password_hash)) {
       await audit('', 'admin.login.fail', `user=${username}`, ip);
-      return reply.code(401).send(loginPage(B, '用户名或密码不对'));
+      return html(reply, loginPage(B, '用户名或密码不对'), 401);
     }
     const { token, expiresAt } = await createAdminSession(row.id);
     await audit(row.id, 'admin.login', '', ip);
@@ -128,7 +130,7 @@ export async function registerAdmin(app: FastifyInstance): Promise<void> {
     };
     const err = await testCosConfig(cfg);
     await audit(admin.adminId, 'admin.cos.test', err ? `failed: ${err}` : 'ok', ipOf(req));
-    return reply.header('cache-control', 'no-store').send(await buildDashboard({ adminUsername: admin.username, cosTest: err ? err : 'OK' }));
+    return html(reply, await buildDashboard({ adminUsername: admin.username, cosTest: err ? err : 'OK' }));
   });
 
   app.post('/admin/registration', async (req, reply) => {
@@ -155,9 +157,9 @@ export async function registerAdmin(app: FastifyInstance): Promise<void> {
     const next = String(body.next || '');
     const confirm = String(body.confirm || '');
     const row: any = await queryOne('SELECT id, password_hash FROM admins WHERE id=?', [admin.adminId]);
-    if (!row || !verifyPassword(current, row.password_hash)) return reply.code(400).send(await buildDashboard({ adminUsername: admin.username, error: '当前密码不对' }));
-    if (next.length < 8) return reply.code(400).send(await buildDashboard({ adminUsername: admin.username, error: '新密码至少 8 位' }));
-    if (next !== confirm) return reply.code(400).send(await buildDashboard({ adminUsername: admin.username, error: '两次输入的新密码不一致' }));
+    if (!row || !verifyPassword(current, row.password_hash)) return html(reply, await buildDashboard({ adminUsername: admin.username, error: '当前密码不对' }), 400);
+    if (next.length < 8) return html(reply, await buildDashboard({ adminUsername: admin.username, error: '新密码至少 8 位' }), 400);
+    if (next !== confirm) return html(reply, await buildDashboard({ adminUsername: admin.username, error: '两次输入的新密码不一致' }), 400);
     await execute('UPDATE admins SET password_hash=? WHERE id=?', [hashPassword(next), admin.adminId]);
     await execute('DELETE FROM admin_sessions WHERE admin_id=?', [admin.adminId]);
     await audit(admin.adminId, 'admin.password.change', '', ipOf(req));
