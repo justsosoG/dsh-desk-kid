@@ -83,6 +83,7 @@ let cursorTimer = null;
 let wanderTimer = null;
 let pendingState = null;
 let latestState = null;
+let lastWorkState = '';
 
 function log(line) {
   if (!LOG_FILE) return;
@@ -289,6 +290,10 @@ function createPetWindow(pet, index, rawSize) {
       petSize,
       layout: LAYOUT,
       hits: DEFAULT_HITS,
+      // The renderer drives work-state animations, night sleep and break reminders from
+      // these flags — they must travel with every state message (they used to be omitted,
+      // so the kid never followed DSH work).
+      ...hostFlags(latestState),
     });
     if (!win.isDestroyed()) {
       win.showInactive();
@@ -326,6 +331,18 @@ function applyPetSize(entry, rawSize) {
   log(`pet size -> ${petSize}px pet=${entry.petId}`);
 }
 
+/** DSH-driven flags the renderer needs from every display payload. */
+function hostFlags(state) {
+  const s = state || {};
+  return {
+    workState: typeof s.workState === 'string' ? s.workState : 'idle',
+    workLinkEnabled: s.workLinkEnabled !== false,
+    dndEnabled: s.dndEnabled === true,
+    nightSleepEnabled: s.nightSleepEnabled !== false,
+    breakReminderMinutes: Number(s.breakReminderMinutes) > 0 ? Number(s.breakReminderMinutes) : 0,
+  };
+}
+
 function applyState(state) {
   pendingState = { bubbles: {} };
   const petSize = clampPetSize(state.petSize);
@@ -349,7 +366,7 @@ function applyState(state) {
     else applyPetSize(entry, petSize);
     entry.pet = pet;
     if (entry.win.webContents.isLoading()) return; // did-finish-load sends initial state
-    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS });
+    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS, ...hostFlags(state) });
   });
   // Pre-departure ritual: bring the leaving kid to the center of the screen so the
   // goodbye is clearly seen before it vanishes.
@@ -369,6 +386,13 @@ async function pollHost() {
     if (!state || state.ok === false) throw new Error('bad display payload');
     consecutiveFailures = 0;
     latestState = state;
+    // One line per DSH work-state change: the renderer picks the matching 工作状态 clip
+    // from this field (and the flags hostFlags() forwards), so this also makes the link
+    // observable in desktop.log.
+    if (state.workState !== lastWorkState) {
+      lastWorkState = state.workState;
+      log(`work state -> ${lastWorkState || 'idle'}`);
+    }
     applyState(state);
   } catch (error) {
     consecutiveFailures += 1;
