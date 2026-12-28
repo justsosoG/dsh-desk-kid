@@ -1,6 +1,6 @@
 # 孩子数据的云端备份 · 设计文档
 
-> 状态：设计稿（待评审），**尚未实现**。适用范围：`dsh-desk-kid` 插件 + 自建小服务（家庭 PVE / 216 VM，经家庭网关 HTTPS 暴露）。
+> 状态：设计稿（待评审），**尚未实现**。适用范围：`dsh-desk-kid` 插件 + 自建小服务（家庭 PVE 上的小 VM/LXC，经家庭网关 HTTPS 暴露）。
 
 ## 0. 已定的决策
 
@@ -11,7 +11,7 @@
 | 加密 | **端到端加密（E2EE）** | 密码派生两把钥匙：`authKey` 给服务器验证、`encKey` 只留在客户端；孩子内容服务端只见密文 |
 | 换机后的旧机器 | **自动退养** | 新机接管租约后，旧机下一次上线即收到 `not-home`：清空孩子数据、`adopted=false`、提示「yoyo 已经搬到新家了」，可再领养新孩子 |
 | 形态 | **单写 + 云备份 + 搬家**，不是多端实时同步 | 云端从不主动改本地；同一时刻只有一台机器（住户 `homeDeviceId`）能上传 |
-| 服务端 | Node（零依赖，沿用插件技术栈）+ SQLite | 部署在 216 VM 或新建 LXC；只绑内网，经家庭网关 HTTPS 反代 |
+| 服务端 | Node（零依赖，沿用插件技术栈）+ SQLite | 部署在 PVE 上的一台小 VM/LXC；只绑内网，经家庭网关 HTTPS 反代 |
 
 ## 1. 目标与非目标
 
@@ -158,7 +158,7 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 ### 7.1 新增本地文件 `~/.dsh/dsh-desk-kid/cloud.json`（0600，不进 state.json、不进 blob）
 
 ```json
-{ "username": "gupeng", "token": "…", "kidId": "uuid",
+{ "username": "yourname", "token": "…", "kidId": "uuid",
   "deviceId": "本机 instanceId", "lastRevision": 12, "lastHash": "sha256:…",
   "lastSyncedAt": 1798…, "lastAttemptAt": 1798…, "lastError": "", "state": "idle" }
 ```
@@ -246,10 +246,10 @@ move_codes(code_hash TEXT PK, kid_id TEXT, account_id TEXT, expires_at INT, used
 - 恢复时二次确认弹窗（写明会从哪台电脑搬走）。
 - 旧机被搬走：一次性气泡/通知「yoyo 已经搬到新家了」。
 
-## 11. 服务端部署（PVE / 216）
+## 11. 服务端部署（家庭 PVE）
 
-- 一台小 VM/LXC（或复用 216）跑 `desk-kid-cloud`：Node 24、零第三方依赖、`systemd` 自启。
-- 监听 `127.0.0.1:8787`，**不直接暴露公网**；家庭网关反代 `https://gw.qinghuan.fun/deskid/`（或独立子域）→ 该端口；TLS 终止在网关。
+- 一台小 VM/LXC 跑 `desk-kid-cloud`：Node 24、零第三方依赖、`systemd` 自启。
+- 监听 `127.0.0.1:8787`，**不直接暴露公网**；家庭网关反代 `https://<你的网关域名>/deskid/`（或独立子域）→ 该端口；TLS 终止在网关。
 - 数据库 `SQLite` 单文件；每日 copy 一份到备份目录；PVE 备份任务兜底。
 - 健康检查 `GET /v1/health`；日志走 journald，不含密文与口令。
 
