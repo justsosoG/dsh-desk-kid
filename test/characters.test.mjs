@@ -9,66 +9,40 @@ import {
 } from '../lib/characters.js';
 import { IdentityStore, publicPet } from '../lib/identity.js';
 
-/** Flip a character's availability for one test, then put it back. */
-function withEnabled(id, value, fn) {
-  const entry = CHARACTERS.find((c) => c.id === id);
-  const was = entry.enabled;
-  entry.enabled = value;
-  try {
-    return fn();
-  } finally {
-    entry.enabled = was;
-  }
-}
-
-test('character registry is a small closed vocabulary with real packs', () => {
-  assert.deepEqual(CHARACTERS.map((c) => c.id), ['whale', 'yoyo']);
+test('character registry only ships the original pack', () => {
+  assert.deepEqual(CHARACTERS.map((c) => c.id), ['whale']);
+  assert.deepEqual(enabledCharacters().map((c) => c.id), ['whale']);
   assert.equal(DEFAULT_CHARACTER, 'whale');
   assert.equal(characterPack('whale'), 'actions');
   assert.equal(characterById('nope').id, DEFAULT_CHARACTER);
-  // Junk must not leak out as a path.
+  // Unknown / retired ids (e.g. a guest from an older build carrying yoyo) coerce to the original.
+  assert.equal(normalizeCharacter('yoyo'), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter('../../etc'), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter(''), DEFAULT_CHARACTER);
   assert.equal(normalizeCharacter(undefined), DEFAULT_CHARACTER);
-  for (const c of CHARACTERS) {
-    assert.ok(c.name && c.hint && c.accent && c.suggest, `${c.id} carries UI copy`);
-  }
-});
-
-test('a disabled character is hidden from the picker and coerced away', () => {
-  // yoyo酱 ships but is parked: not offered, not settable, not rendered.
-  assert.deepEqual(enabledCharacters().map((c) => c.id), ['whale']);
-  assert.equal(normalizeCharacter('yoyo'), DEFAULT_CHARACTER);
-  assert.equal(characterPack('yoyo'), 'actions');
-  const pet = publicPet({ id: 'main', name: '悠悠', species: 'yoyo' });
-  assert.equal(pet.species, DEFAULT_CHARACTER);
-  assert.equal(pet.pack, 'actions');
-  // Re-enabling is a one-word change and everything lights up again.
-  withEnabled('yoyo', true, () => {
-    assert.deepEqual(enabledCharacters().map((c) => c.id), ['whale', 'yoyo']);
-    assert.equal(publicPet({ id: 'main', species: 'yoyo' }).pack, 'actions-yoyo');
-  });
+  for (const c of CHARACTERS) assert.ok(c.name && c.hint && c.accent && c.suggest, `${c.id} carries UI copy`);
 });
 
 test('the look travels with the pet record', () => {
-  withEnabled('yoyo', true, () => {
-    const pet = publicPet({ id: 'main', name: '悠悠', species: 'yoyo' });
-    assert.equal(pet.species, 'yoyo');
-    assert.equal(pet.pack, 'actions-yoyo');
-  });
-  // Guests adopted from an older host (no species field) still render.
+  const pet = publicPet({ id: 'main', name: '大肥鱼', species: 'whale' });
+  assert.equal(pet.species, 'whale');
+  assert.equal(pet.pack, 'actions');
+  // Guests from older builds without a species field still render.
   const legacy = publicPet({ id: 'main', name: '大肥鱼' });
   assert.equal(legacy.species, DEFAULT_CHARACTER);
   assert.equal(legacy.pack, 'actions');
+  // Pets still carrying the retired yoyo id fall back to the original pack.
+  const retired = publicPet({ id: 'main', name: '悠悠', species: 'yoyo' });
+  assert.equal(retired.species, DEFAULT_CHARACTER);
+  assert.equal(retired.pack, 'actions');
 });
 
-test('every shipped character pack covers the same 115 actions', () => {
-  const original = readdirSync(join(import.meta.dirname, '..', 'assets', 'actions'))
-    .filter((f) => f.endsWith('.webm')).sort();
+test('only the original 115-action pack ships (the heavy yoyo pack is gone)', () => {
+  const assetsDir = join(import.meta.dirname, '..', 'assets');
+  const original = readdirSync(join(assetsDir, 'actions')).filter((f) => f.endsWith('.webm')).sort();
   assert.equal(original.length, 115, 'the original pack is the reference');
-  // Disabled packs are checked too: re-enabling must not ship a half pack.
   for (const c of CHARACTERS) {
-    const dir = join(import.meta.dirname, '..', 'assets', c.pack);
+    const dir = join(assetsDir, c.pack);
     assert.ok(existsSync(join(dir, 'index.json')), `${c.pack} ships a manifest`);
     const files = readdirSync(dir).filter((f) => f.endsWith('.webm')).sort();
     assert.deepEqual(files, original, `${c.id} has one clip per original action, same names`);
@@ -78,6 +52,7 @@ test('every shipped character pack covers the same 115 actions', () => {
       .concat(...(manifest.categories || []).map((x) => x.actions || []));
     for (const file of listed) assert.ok(files.includes(file), `${c.id}: manifest lists ${file}`);
   }
+  assert.equal(existsSync(join(assetsDir, 'actions-yoyo')), false, 'the second pack stays out of the install');
 });
 
 test('identity stores and switches the local kid character', () => {
@@ -86,16 +61,14 @@ test('identity stores and switches the local kid character', () => {
     // With the adoption gate on there is no kid yet, so there is nothing to re-skin.
     const gated = new IdentityStore(join(home, 'gated.json'), null, { adoptGate: true });
     assert.equal(gated.petSpecies(), '');
-    assert.equal(gated.setPetSpecies('yoyo'), null);
+    assert.equal(gated.setPetSpecies('whale'), null);
     const store = new IdentityStore(join(home, 'state.json'));
     store.adopt('悠悠');
     assert.equal(store.petSpecies(), DEFAULT_CHARACTER);
-    withEnabled('yoyo', true, () => {
-      assert.equal(store.setPetSpecies('yoyo'), 'yoyo');
-      assert.equal(store.petSpecies(), 'yoyo');
-      assert.equal(store.availableLocalPets()[0].pack, 'actions-yoyo');
-    });
-    // Parked again: the stored id is coerced back to the shipped character.
+    assert.equal(store.setPetSpecies('whale'), 'whale');
+    assert.equal(store.petSpecies(), 'whale');
+    assert.equal(store.availableLocalPets()[0].pack, 'actions');
+    // A retired / junk id is coerced to the default rather than trusted.
     assert.equal(store.setPetSpecies('yoyo'), DEFAULT_CHARACTER);
     const again = new IdentityStore(join(home, 'state.json'));
     assert.equal(again.petSpecies(), DEFAULT_CHARACTER);

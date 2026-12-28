@@ -25,12 +25,9 @@ try {
 const VIDEO_BASE = pathToFileURL(ACTIONS_DIR).href;
 // One file:// base per character pack (see lib/characters.js). A visiting kid renders
 // from its own pack, so the helper needs all of them, not just the local default.
+// One file:// base per character pack (only the original ships today; an extra pack
+// only needs an entry here once it exists on disk — see lib/characters.js).
 const VIDEO_BASES = { whale: VIDEO_BASE };
-for (const [id, dir] of [['yoyo', 'actions-yoyo']]) {
-  if (fs.existsSync(path.join(__dirname, '..', 'assets', dir, 'index.json'))) {
-    VIDEO_BASES[id] = pathToFileURL(path.join(__dirname, '..', 'assets', dir)).href;
-  }
-}
 const FOOD_ITEMS = [
   ['fish', '🐟 小鱼干'], ['rice', '🍚 白米饭'], ['hotpot', '🍲 火锅'], ['crab', '🦀 大闸蟹'],
   ['icecream', '🍦 冰淇淋'], ['candied', '🍡 糖葫芦'], ['watermelon', '🍉 西瓜'], ['noodles', '🍜 长寿面'],
