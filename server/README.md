@@ -32,6 +32,7 @@ ssh root@10.168.1.66 'cd /opt/desk-kid-cloud && tar xzf /tmp/dkcloud.tgz --strip
 ### 存储
 
 - 正常：在管理后台填 COS（region / bucket / SecretId / SecretKey / 可选前缀），点「测试连接」成功再保存。之后上传/下载都走 COS；每条数据记录存 `blob_bucket + blob_key`，换桶不会让旧数据失联。
+- 桶权限：请把 COS 桶设为 **私有读写**。服务端只用 SecretId/SecretKey 走 SDK 调 `putObject` / `getObject` / `deleteObject`，不设置公开 ACL、不生成预签名 URL，也不向客户端暴露对象地址；不需要开 CORS。建议用专用子账号，只授予该桶（及前缀）的 PutObject / GetObject / DeleteObject 权限，不要用主账号密钥。
 - 未配置 COS 时：若环境里有 `STORAGE_DIR`，新对象落本地磁盘（开发/测试用，`blob_bucket=''`）；否则上传返回 503 `storage-unavailable`，客户端保持 dirty 稍后重试。
 
 ## 环境变量
