@@ -91,6 +91,7 @@ window.__ModuleLoader__.load({
       const [fallback, setFallback] = useState(false);
       const anim = props.anim;
       const coat = props.filter || 'none'; // skin tint from lib/skins.js
+      const species = props.species || 'whale'; // animation pack from lib/characters.js
       useEffect(() => {
         const video = videoRef.current;
         const canvas = canvasRef.current;
@@ -107,7 +108,7 @@ window.__ModuleLoader__.load({
         // iOS may defer autoplay until the first user gesture.
         window.addEventListener('touchend', tryPlay, { passive: true });
         window.addEventListener('pointerdown', tryPlay, { passive: true });
-        video.src = ASSET_URL + encodeURIComponent(anim);
+        video.src = ASSET_URL + encodeURIComponent(species) + '/' + encodeURIComponent(anim);
         try { video.load(); } catch { /* ignore */ }
         tryPlay();
         const draw = () => {
@@ -145,7 +146,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('pointerdown', tryPlay);
           try { video.pause(); video.removeAttribute('src'); video.load(); } catch { /* ignore */ }
         };
-      }, [anim]);
+      }, [anim, species]);
       const layer = { width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none', background: 'transparent', position: 'absolute', inset: 0 };
       return h('div', { style: { width: '100%', height: '100%', position: 'relative' } },
         h('video', {
@@ -303,11 +304,30 @@ window.__ModuleLoader__.load({
             const from = positionsRef.current[pet.id] || { x: 4, y: 4 };
             const maxX = Math.max(4, width - dims.boxW - 4);
             const maxY = Math.max(4, height - dims.boxH - 4);
-            let tx = Math.max(4, Math.min(maxX, from.x + (Math.random() * 2 - 1) * Math.min(420, width * 0.4)));
-            let ty = Math.max(4, Math.min(maxY, from.y + (Math.random() * 2 - 1) * 90));
-            if (Math.abs(tx - from.x) + Math.abs(ty - from.y) < 60) {
-              tx = Math.max(4, Math.min(maxX, from.x + (from.x < width / 2 ? 1 : -1) * 200));
+            // Don't walk into a sibling: every other kid's box (where it stands now) is
+            // an obstacle, and a path that would cross one is rejected.
+            const others = pets.filter((p) => p.id !== pet.id).map((p) => ({ ...(positionsRef.current[p.id] || { x: 4, y: 4 }), w: dims.boxW, h: dims.boxH }));
+            const overlap = (a, b, m) => a.x < b.x + b.w + m && a.x + a.w + m > b.x && a.y < b.y + b.h + m && a.y + a.h + m > b.y;
+            const pathClear = (fx, fy, cx, cy) => {
+              const steps = Math.max(3, Math.ceil(Math.hypot(cx - fx, cy - fy) / 30));
+              for (let i = 0; i <= steps; i++) {
+                const t = i / steps;
+                const rect = { x: fx + (cx - fx) * t, y: fy + (cy - fy) * t, w: dims.boxW, h: dims.boxH };
+                if (others.some((o) => overlap(rect, o, 6))) return false;
+              }
+              return true;
+            };
+            let target = null;
+            for (let attempt = 0; attempt < 8 && !target; attempt++) {
+              let cx = Math.max(4, Math.min(maxX, from.x + (Math.random() * 2 - 1) * Math.min(420, width * 0.4)));
+              let cy = Math.max(4, Math.min(maxY, from.y + (Math.random() * 2 - 1) * 90));
+              if (Math.abs(cx - from.x) + Math.abs(cy - from.y) < 60) {
+                cx = Math.max(4, Math.min(maxX, from.x + (from.x < width / 2 ? 1 : -1) * 200));
+              }
+              if (pathClear(from.x, from.y, cx, cy)) target = { tx: cx, ty: cy };
             }
+            if (!target) { schedule(); return; }
+            const { tx, ty } = target;
             const dist = Math.hypot(tx - from.x, ty - from.y);
             const duration = Math.max(900, Math.min(6000, (dist / 0.15)));
             const startAt = performance.now();
@@ -461,7 +481,7 @@ window.__ModuleLoader__.load({
           title: '按住拖动，可以放到任意位置',
         },
         bubble ? h('div', { style: bubbleStyle }, bubble.text) : null,
-        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, h(PetCanvas, { key: p.id, anim, filter: p.skinFilter })),
+        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, h(PetCanvas, { key: `${p.id}:${p.species || 'whale'}`, anim, filter: p.skinFilter, species: p.species || 'whale' })),
         h('div', { style: labelStyle }, p.name)));
       }
       return h(React.Fragment, null, h('style', { key: 'dpr-style' }, OVERLAY_CSS), nodes);
@@ -507,6 +527,8 @@ window.__ModuleLoader__.load({
       const [adoptName, setAdoptName] = useState(''); // name for the kid being adopted
       const [skinDraft, setSkinDraft] = useState('');
       const [skinList, setSkinList] = useState([]);
+      const [speciesDraft, setSpeciesDraft] = useState('whale');
+      const [speciesList, setSpeciesList] = useState([]);
       const [personaInit, setPersonaInit] = useState(false);
       const alive = useRef(true);
 
@@ -541,6 +563,8 @@ window.__ModuleLoader__.load({
         setSizeDraft(Number(data.appearance?.petSize) || 462);
         setSkinDraft(data.self?.skin || 'azure');
         if (Array.isArray(data.skins)) setSkinList(data.skins);
+        setSpeciesDraft(data.self?.species || 'whale');
+        if (Array.isArray(data.characters)) setSpeciesList(data.characters);
         setParentTitleDraft(ps.parentTitle || data.self?.parentTitle || '家长');
         setPersonaInit(true);
       }, [data, personaInit]);
@@ -551,6 +575,16 @@ window.__ModuleLoader__.load({
           const r = await api('/pet/skin', 'POST', { skin: id });
           setSkinDraft(r.skin);
           setMessage('毛色换好了，看看我～');
+          await load();
+        } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
+      };
+
+      const applySpecies = async (id) => {
+        setBusy('species:' + id); setError(''); setMessage('');
+        try {
+          const r = await api('/pet/species', 'POST', { species: id });
+          setSpeciesDraft(r.species);
+          setMessage('形象换好了，115 个动作都换成这套啦～');
           await load();
         } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
       };
@@ -856,6 +890,17 @@ window.__ModuleLoader__.load({
           modelSelect),
         h('div', { style: S.actions },
           h('button', { style: S.btnPrimary, disabled: busy === 'persona', onClick: savePersona }, busy === 'persona' ? '保存中…' : '保存人格与模型')),
+        h('div', { style: S.nameRow },
+          h('span', { style: S.name }, '形象'),
+          h('span', { style: S.muted }, '换一整个孩子：每套形象都是同一批 115 段动作，只是画得不一样')),
+        h('div', { style: S.nameRow }, speciesList.map((x) => h('button', {
+          key: x.id,
+          type: 'button',
+          style: { ...S.btn, ...(x.id === speciesDraft ? { borderColor: '#2f6feb', color: '#2f6feb', fontWeight: 600 } : {}) },
+          title: x.hint,
+          disabled: busy.indexOf('species:') === 0,
+          onClick: () => applySpecies(x.id),
+        }, (x.id === speciesDraft ? '✓ ' : '') + x.name))),
         h('div', { style: S.nameRow },
           h('span', { style: S.name }, '毛色'),
           h('span', { style: S.muted }, '给她换一身颜色，115 个动作全都跟着变色')),

@@ -155,7 +155,7 @@ test('native desktop helper renders original animations in transparent always-on
   assert.match(renderer, /classList\.add\('is-active'\)/);
   assert.match(renderer, /if \(!wasClick\) bridge\.dragEnd\(\)/);
   assert.match(html, /width: 462px/);
-  assert.match(html, /height: 380px/);
+  assert.match(html, /height: 560px/); // 380 + 180: the top strip is reserved for the bubble
   assert.match(html, /background: transparent/);
   assert.match(html, /\.dpr-film\.is-active/);
   assert.match(html, /transition: opacity \.18s ease/);

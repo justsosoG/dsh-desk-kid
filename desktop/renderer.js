@@ -32,8 +32,12 @@
 
 
   let videoBase = '';
+  // One directory per character pack (see lib/characters.js); the kid's own `species`
+  // picks which one its clips come from.
+  let videoBases = {};
   let manifest = null;
   let currentAnim = '';
+  let currentBase = '';
   let pet = null;
   let bubble = null;
   let bubbleVisible = false;
@@ -54,6 +58,9 @@
   let animToken = 0;
   let petSize = 462;
   let walking = false;
+  // Stage geometry, sent by the main process (see LAYOUT in main.cjs): the window has a
+  // dedicated bubble strip above the kid, so hit boxes and the bubble fit use charY.
+  let layout = { w: 462, h: 560, head: 180, charX: 150, charY: 318, charW: 162, charH: 204 };
 
   // Host-provided state flags
   let workState = 'idle';
@@ -73,15 +80,20 @@
   }
 
   function setAnim(name) {
-    if (!name || currentAnim === name || !videoBase) return;
+    const base = videoBases[(pet && pet.species) || 'whale'] || videoBase;
+    if (!name || !base) return;
+    // Same clip but a different pack (the parent swapped the kid's look) still has to
+    // reload, otherwise the old artwork would stay on screen.
+    if (currentAnim === name && base === currentBase) return;
     currentAnim = name;
+    currentBase = base;
     // Double-buffered <video>: load the next clip on the hidden player, then
     // cross-fade (opacity .18s) once it has a frame — the old frame never blanks.
     const nextIndex = activeVideo === 0 ? 1 : 0;
     const next = videoEls[nextIndex];
     const prev = videoEls[activeVideo];
     const token = ++animToken;
-    next.src = videoBase + '/' + encodeURIComponent(name);
+    next.src = base + '/' + encodeURIComponent(name);
     try { next.load(); } catch { /* ignore */ }
     const reveal = () => {
       if (token !== animToken) return;
@@ -140,7 +152,25 @@
   /** Counter-scale factor for the speech bubble: never shrink, enlarge small pets only. */
   function bubbleScale(size) {
     const s = Math.max(0.01, (Number(size) || 462) / 462);
-    return String(Math.min(1.4, Math.max(1, 1 / s)));
+    return Math.min(1.4, Math.max(1, 1 / s));
+  }
+
+  /**
+   * Size the bubble so it always fits in the strip above the kid's head. The bubble
+   * lives in #pet's scaled coordinate space, so on-screen its height is
+   * offsetHeight * (petSize/462) * --bs while the strip is charY * (petSize/462);
+   * cancel the pet scale and the rule is simply offsetHeight * --bs <= charY.
+   */
+  function applyBubbleScale() {
+    const base = bubbleScale(petSize);
+    let bs = base;
+    if (bubbleEl.style.display !== 'none') {
+      const h = bubbleEl.offsetHeight || 0;
+      const room = Math.max(60, layout.charY - 10);
+      if (h > 0 && h * bs > room) bs = Math.max(0.5, room / h);
+    }
+    bubbleEl.style.setProperty('--bs', String(bs));
+    bubbleEl.dataset.bs = String(bs);
   }
 
   function applyPetSize(size) {
@@ -148,6 +178,7 @@
     if (next === petSize) return;
     petSize = next;
     petEl.style.transform = 'scale(' + (petSize / 462) + ')';
+    applyBubbleScale();
     lastHitsKey = '';
   }
 
@@ -156,6 +187,7 @@
     notice = { text: String(text) };
     bubbleEl.textContent = notice.text;
     bubbleEl.style.display = 'block';
+    applyBubbleScale();
     if (noticeTimer) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => {
       notice = null;
@@ -163,6 +195,7 @@
       if (bubbleVisible && bubble) {
         bubbleEl.textContent = bubble.text;
         bubbleEl.style.display = 'block';
+        applyBubbleScale();
       } else {
         bubbleEl.style.display = 'none';
       }
@@ -258,14 +291,14 @@
   }
 
   function reportHits() {
-    // Visible character bbox inside the (possibly scaled) 462x380 stage + name label;
-    // everything else stays click-through. Ratios come from the original layout.
+    // Visible character bbox inside the (possibly scaled) stage + name label; everything
+    // else stays click-through (including the bubble strip above the kid).
     const stage = petEl.getBoundingClientRect();
     const rects = [{
-      x: stage.left + stage.width * (150 / 462),
-      y: stage.top + stage.height * (139 / 380),
-      w: stage.width * (162 / 462),
-      h: stage.height * (200 / 380),
+      x: stage.left + stage.width * (layout.charX / layout.w),
+      y: stage.top + stage.height * (layout.charY / layout.h),
+      w: stage.width * (layout.charW / layout.w),
+      h: stage.height * (layout.charH / layout.h),
     }];
     const labelRect = document.getElementById('label').getBoundingClientRect();
     if (labelRect.width > 0) rects.push({ x: labelRect.left, y: labelRect.top, w: labelRect.width, h: labelRect.height });
@@ -280,12 +313,17 @@
     if (state.petSize !== undefined) applyPetSize(state.petSize);
     // Coat colour (lib/skins.js) tints the clip itself.
     petEl.style.setProperty('--skin-filter', state.pet.skinFilter || 'none');
-    // #pet is scaled by petSize/462, so counter-scale the bubble (capped) to keep its
-    // words at a readable on-screen size for small pets too.
-    bubbleEl.style.setProperty('--bs', bubbleScale(state.petSize !== undefined ? state.petSize : petSize));
+    if (state.layout && typeof state.layout === 'object') {
+      layout = { ...layout, ...state.layout };
+      lastHitsKey = '';
+    }
     if (state.videoBase) videoBase = state.videoBase;
+    if (state.videoBases && typeof state.videoBases === 'object') videoBases = state.videoBases;
     if (state.manifest) manifest = state.manifest;
+    const prevSpecies = pet && pet.species;
     pet = state.pet;
+    // A look swap has to repaint the running clip immediately, not wait for the next one.
+    if (pet && pet.species !== prevSpecies) setAnim(currentAnim || ANIM.idle);
     const prevWork = workState;
     workState = typeof state.workState === 'string' ? state.workState : 'idle';
     if (typeof state.workLinkEnabled === 'boolean') workLinkEnabled = state.workLinkEnabled;
@@ -317,6 +355,7 @@
         if (!notice) {
           bubbleEl.textContent = bubble.text;
           bubbleEl.style.display = 'block';
+          applyBubbleScale();
         }
         bubbleVisible = true;
         const ttl = Math.max(600, Math.min(30000, Number(bubble.expiresAt) - Date.now() || 8000));

@@ -54,6 +54,7 @@ GHOST = (112, 52, 190)
 GHOST_EYE = (255, 168, 40)
 
 CFG = dict(ghost=True, dots=True, freckles=True, red_shoes=True, emblem_dot=True, dot_r=0.052)
+CRF = int(os.environ.get('YOYO_CRF', '44'))
 
 
 # ------------------------------------------------------------------ colour math
@@ -223,16 +224,21 @@ def recolour(arr, st, cls, cfg, face):
     v2[sh_body] = np.clip(val[sh_body] * 0.95 + 0.22, 0.0, 0.86)
 
     if face:
-        eye = eye_boxes(cls, face) & (sat > 0.22) & (val > 0.38)
-        eye = ndimage.binary_opening(eye, structure=np.ones((2, 2)))
-        lab, n = ndimage.label(eye)
-        if n:
-            sizes = ndimage.sum(eye, lab, np.arange(1, n + 1))
-            eye = np.isin(lab, np.nonzero(sizes >= 16)[0] + 1)
-            eye = ndimage.binary_dilation(eye, iterations=1)
-        h2[eye] = 22.0
-        s2[eye] = np.clip(sat[eye] * 0.70, 0.20, 0.52)
-        v2[eye] = np.clip(val[eye] * 0.62, 0.10, 0.58)
+        boxes = eye_boxes(cls, face)
+        # The hair hangs in front of the eyes and sits in the same mid-value band, so the
+        # eye ramp only takes the bright iris and the dark pupil; the middle band stays
+        # hair-coloured, which is exactly what a strand crossing an eye should look like.
+        bright = boxes & cls['blue'] & (val > 0.66)
+        pupil = boxes & cls['blue'] & (val <= 0.40)
+        for mask, (th, ts, tv) in ((bright, (22.0, 0.42, (0.72, 0.02))), (pupil, (20.0, 0.38, (0.85, 0.0)))):
+            mask = ndimage.binary_opening(mask, structure=np.ones((2, 2)))
+            lab, n = ndimage.label(mask)
+            if n:
+                sizes = ndimage.sum(mask, lab, np.arange(1, n + 1))
+                mask = np.isin(lab, np.nonzero(sizes >= 12)[0] + 1)
+            h2[mask] = th
+            s2[mask] = np.clip(sat[mask] * ts + 0.10, 0.16, 0.55)
+            v2[mask] = np.clip(val[mask] * tv[0] + tv[1], 0.05, 0.62)
 
     if cfg.get('emblem_dot', True):
         blob = cls['hair'] & (cls['ys'] > cls['neck'] + 6) & (cls['ys'] < st['bottom'] - st['head_w'] * 0.18)
@@ -365,7 +371,7 @@ def process_clip(name, force=False):
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba',
                             '-s', f'{w}x{h}', '-r', f'{fps:.6f}', '-i', '-',
                             '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', '0',
-                            '-crf', '32', '-deadline', 'realtime', '-cpu-used', '8', '-row-mt', '1',
+                            '-crf', str(CRF), '-deadline', 'good', '-cpu-used', '4', '-row-mt', '1',
                             '-auto-alt-ref', '0', dst],
                            stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     state = {}

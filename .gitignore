@@ -14,3 +14,7 @@ boot.json
 desktop-window.json
 .env
 .env.*
+
+# python build tools
+__pycache__/
+*.pyc

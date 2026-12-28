@@ -23,6 +23,14 @@ try {
   ACTIONS = null;
 }
 const VIDEO_BASE = pathToFileURL(ACTIONS_DIR).href;
+// One file:// base per character pack (see lib/characters.js). A visiting kid renders
+// from its own pack, so the helper needs all of them, not just the local default.
+const VIDEO_BASES = { whale: VIDEO_BASE };
+for (const [id, dir] of [['yoyo', 'actions-yoyo']]) {
+  if (fs.existsSync(path.join(__dirname, '..', 'assets', dir, 'index.json'))) {
+    VIDEO_BASES[id] = pathToFileURL(path.join(__dirname, '..', 'assets', dir)).href;
+  }
+}
 const FOOD_ITEMS = [
   ['fish', '🐟 小鱼干'], ['rice', '🍚 白米饭'], ['hotpot', '🍲 火锅'], ['crab', '🦀 大闸蟹'],
   ['icecream', '🍦 冰淇淋'], ['candied', '🍡 糖葫芦'], ['watermelon', '🍉 西瓜'], ['noodles', '🍜 长寿面'],
@@ -46,11 +54,21 @@ async function localAction(path, body) {
 }
 
 const W = 462;
-const H = 380;
+// The window is 380 + HEAD tall: the top HEAD pixels are a dedicated speech-bubble
+// strip, so a 5-line bubble no longer ends up behind the kid's head (the old
+// 462x380 window only had 96px above the clip). The clip itself is drawn HEAD lower.
+const HEAD = 180;
+const H = 380 + HEAD;
 const PET_SIZE_MIN = 260;
 const PET_SIZE_MAX = 720;
-// Visual character bbox inside the 462x380 window (video top 96, original alpha bbox normalized 0.333..0.667 x, 0.175..0.925 y).
-const DEFAULT_HITS = [{ x: 150, y: 138, w: 162, h: 204 }];
+// Visual character bbox inside the window (video top 96 + HEAD, original alpha bbox
+// normalized 0.333..0.667 x, 0.175..0.925 y).
+const CHAR_BOX = { x: 150, y: 138, w: 162, h: 204 };
+const CHAR_TOP = CHAR_BOX.y + HEAD;
+const DEFAULT_HITS = [{ x: CHAR_BOX.x, y: CHAR_TOP, w: CHAR_BOX.w, h: CHAR_BOX.h }];
+// Geometry the renderer needs to compute the click-through hit boxes from the stage.
+const LAYOUT = { w: W, h: H, head: HEAD, charX: CHAR_BOX.x, charY: CHAR_TOP, charW: CHAR_BOX.w, charH: CHAR_BOX.h };
+const LAYOUT_VERSION = 2; // bump when HEAD changes: saved positions refer to the old origin
 
 function clampPetSize(size) {
   const n = Math.round(Number(size) || W);
@@ -90,8 +108,10 @@ function loadPositions() {
     if (!POSITION_FILE || !fs.existsSync(POSITION_FILE)) return;
     const parsed = JSON.parse(fs.readFileSync(POSITION_FILE, 'utf8'));
     if (parsed && typeof parsed === 'object') {
+      const lay = parsed.__layout === LAYOUT_VERSION ? LAYOUT_VERSION : 1;
       for (const [id, pos] of Object.entries(parsed)) {
-        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) positions[id] = { x: pos.x, y: pos.y };
+        if (id === '__layout') continue;
+        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) positions[id] = { x: pos.x, y: pos.y, lay };
       }
     }
   } catch { /* ignore corrupt position file */ }
@@ -102,7 +122,7 @@ function savePositions() {
   try {
     fs.mkdirSync(path.dirname(POSITION_FILE), { recursive: true });
     const tmp = `${POSITION_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(positions, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify({ __layout: LAYOUT_VERSION, ...positions }, null, 2), 'utf8');
     fs.renameSync(tmp, POSITION_FILE);
   } catch { /* ignore */ }
 }
@@ -113,8 +133,10 @@ function primaryWorkArea() {
 
 function defaultPosition(index, width = W) {
   const a = primaryWorkArea();
-  // Original dsh-pet default: top-right, marginX 24, marginY 100.
-  return { x: Math.round(a.x + a.width - width - 24 - index * 190), y: Math.round(a.y + 100) };
+  // Original dsh-pet default: top-right, marginX 24, marginY 100 — but the extra
+  // bubble strip sits above the kid, so lift the window by the same amount.
+  const scale = width / W;
+  return { x: Math.round(a.x + a.width - width - 24 - index * 190), y: Math.round(a.y + 100 - HEAD * scale) };
 }
 
 function clampToScreen(x, y, cursorPoint, width = W, height = H) {
@@ -129,14 +151,96 @@ function clampToScreen(x, y, cursorPoint, width = W, height = H) {
   return { x: Math.round(Math.min(maxX, Math.max(minX, x))), y: Math.round(Math.min(maxY, Math.max(minY, y))) };
 }
 
+function displayOf(entry, x, y) {
+  return screen.getDisplayNearestPoint({ x: Math.round(x + entry.width / 2), y: Math.round(y + entry.height / 2) });
+}
+
+/** Screen rect of the visible character of a pet window whose top-left is (x, y). */
+function charRectAt(entry, x, y) {
+  const s = entry.width / W;
+  return { x: x + CHAR_BOX.x * s, y: y + CHAR_TOP * s, w: CHAR_BOX.w * s, h: CHAR_BOX.h * s };
+}
+
+function rectsOverlap(a, b, margin) {
+  return a.x < b.x + b.w + margin && a.x + a.w + margin > b.x && a.y < b.y + b.h + margin && a.y + a.h + margin > b.y;
+}
+
+/**
+ * Character rects of the other kids on screen: where they stand now and, if they are
+ * walking, where they are heading (so two kids never walk into the same spot).
+ */
+function otherCharRects(entry) {
+  const out = [];
+  for (const e of windows.values()) {
+    if (e === entry || e.win.isDestroyed()) continue;
+    try {
+      const [x, y] = e.win.getPosition();
+      out.push(charRectAt(e, x, y));
+      if (e.walk) out.push(charRectAt(e, e.walk.targetX, e.walk.targetY));
+    } catch { /* window gone */ }
+  }
+  return out;
+}
+
+/**
+ * True when a straight walk would bump into (or cross) another kid. When `escape`
+ * is set the kid is already standing on someone (a guest landed nearby, or the parent
+ * dragged one onto the other): that particular kid may stay overlapped while the pet
+ * walks out, but the destination still has to be clear of everyone.
+ */
+function pathIsClear(entry, fromX, fromY, toX, toY, others, margin, escape) {
+  const dist = Math.hypot(toX - fromX, toY - fromY);
+  const steps = Math.max(4, Math.ceil(dist / 28));
+  const startRect = charRectAt(entry, fromX, fromY);
+  const escaped = escape ? others.filter((o) => rectsOverlap(startRect, o, 0)) : [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const r = charRectAt(entry, Math.round(fromX + (toX - fromX) * t), Math.round(fromY + (toY - fromY) * t));
+    const blocking = i === steps ? others : others.filter((o) => !escaped.includes(o));
+    for (const o of blocking) if (rectsOverlap(r, o, margin)) return false;
+  }
+  return true;
+}
+
 function createPetWindow(pet, index, rawSize) {
   const petSize = clampPetSize(rawSize);
   const scale = petSize / W;
   const winW = Math.round(W * scale);
   const winH = Math.round(H * scale);
   const saved = positions[pet.id];
-  const pos = saved ? clampToScreen(saved.x, saved.y, null, winW, winH) : clampToScreen(defaultPosition(index, winW).x, defaultPosition(index, winW).y, null, winW, winH);
-  positions[pet.id] = pos; // keep normalized coordinates in sync
+  let baseX; let baseY;
+  if (saved) {
+    baseX = saved.x;
+    // Positions saved by the older 380-tall layout describe an origin HEAD*scale
+    // higher up; shift so the kid stays exactly where the parent left them.
+    baseY = saved.lay === LAYOUT_VERSION ? saved.y : saved.y - Math.round(HEAD * scale);
+  } else {
+    const d = defaultPosition(index, winW);
+    baseX = d.x; baseY = d.y;
+  }
+  let pos = clampToScreen(baseX, baseY, null, winW, winH);
+  // Keep a newly created kid (a guest arriving, or the second kid at startup) from
+  // landing right on top of someone: slide sideways in character-width steps.
+  {
+    const existing = [];
+    for (const e of windows.values()) {
+      if (e.win.isDestroyed()) continue;
+      try { const [ex, ey] = e.win.getPosition(); existing.push(charRectAt(e, ex, ey)); } catch { /* ignore */ }
+    }
+    const rectAt = (px, py) => ({ x: px + CHAR_BOX.x * scale, y: py + CHAR_TOP * scale, w: CHAR_BOX.w * scale, h: CHAR_BOX.h * scale });
+    if (existing.some((o) => rectsOverlap(rectAt(pos.x, pos.y), o, 8))) {
+      const step = Math.round((CHAR_BOX.w + 28) * scale);
+      let free = null;
+      for (let k = 1; k <= 6 && !free; k++) {
+        for (const dir of [1, -1]) {
+          const cand = clampToScreen(pos.x + dir * step * k, pos.y, null, winW, winH);
+          if (!existing.some((o) => rectsOverlap(rectAt(cand.x, cand.y), o, 8)) && (cand.x !== pos.x || cand.y !== pos.y)) { free = cand; break; }
+        }
+      }
+      if (free) pos = free;
+    }
+  }
+  positions[pet.id] = { ...pos, lay: LAYOUT_VERSION }; // keep normalized coordinates in sync
   const win = new BrowserWindow({
     width: winW,
     height: winH,
@@ -180,8 +284,11 @@ function createPetWindow(pet, index, rawSize) {
       pet,
       bubble: (pendingState && pendingState.bubbles && pendingState.bubbles[pet.id]) || null,
       videoBase: VIDEO_BASE,
+      videoBases: VIDEO_BASES,
       manifest: ACTIONS,
       petSize,
+      layout: LAYOUT,
+      hits: DEFAULT_HITS,
     });
     if (!win.isDestroyed()) {
       win.showInactive();
@@ -212,7 +319,7 @@ function applyPetSize(entry, rawSize) {
   entry.height = winH;
   try { entry.win.setContentSize(winW, winH); } catch { /* ignore */ }
   const next = clampToScreen(centerX - winW / 2, centerY - winH / 2, null, winW, winH);
-  positions[entry.petId] = next;
+  positions[entry.petId] = { ...next, lay: LAYOUT_VERSION };
   try { entry.win.setPosition(next.x, next.y); } catch { /* ignore */ }
   entry.nextWalkAt = Date.now() + 3000 + Math.random() * 6000;
   savePositions();
@@ -242,7 +349,7 @@ function applyState(state) {
     else applyPetSize(entry, petSize);
     entry.pet = pet;
     if (entry.win.webContents.isLoading()) return; // did-finish-load sends initial state
-    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, manifest: ACTIONS, petSize });
+    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS });
   });
   // Pre-departure ritual: bring the leaving kid to the center of the screen so the
   // goodbye is clearly seen before it vanishes.
@@ -303,7 +410,7 @@ ipcMain.on('pet:drag-move', (event, msg) => {
   const entry = entryOfSender(event);
   if (!entry || !entry.dragging || !msg) return;
   const next = clampToScreen(Number(msg.screenX) - entry.dx, Number(msg.screenY) - entry.dy, { x: Number(msg.screenX), y: Number(msg.screenY) }, entry.width, entry.height);
-  positions[entry.petId] = next;
+  positions[entry.petId] = { ...next, lay: LAYOUT_VERSION };
   try { entry.win.setPosition(next.x, next.y); } catch { /* ignore */ }
 });
 
@@ -513,7 +620,12 @@ ipcMain.on('pet:menu', (event) => {
 
 ipcMain.on('pet:action-log', (event, file) => {
   const entry = entryOfSender(event);
-  if (entry) log(`action played pet=${entry.petId} ${String(file || '').slice(0, 80)}`);
+  if (entry) {
+    // Which pack the clip came from is the first thing to check when a kid looks wrong.
+    const species = (entry.pet && entry.pet.species) || 'whale';
+    const pack = (VIDEO_BASES[species] || VIDEO_BASE).split('/').filter(Boolean).pop();
+    log(`action played pet=${entry.petId} pack=${pack} ${String(file || '').slice(0, 80)}`);
+  }
 });
 
 // ---- free roaming: the kid wanders around the screen on its own -----------
@@ -532,7 +644,7 @@ function stopWalk(entry, save = true) {
   notifyWalk(entry, false, walk.dir);
   entry.nextWalkAt = Date.now() + 12000 + Math.random() * 20000;
   if (save) {
-    positions[entry.petId] = { x: walk.x, y: walk.y };
+    positions[entry.petId] = { x: walk.x, y: walk.y, lay: LAYOUT_VERSION };
     savePositions();
   }
 }
@@ -551,21 +663,38 @@ function startWalk(entry) {
   if (!canWalkNow(entry)) return;
   let x; let y;
   try { [x, y] = entry.win.getPosition(); } catch { return; }
-  const display = screen.getDisplayNearestPoint({ x: Math.round(x + entry.width / 2), y: Math.round(y + entry.height / 2) });
+  const display = displayOf(entry, x, y);
   const area = display.workArea;
   const minX = area.x;
   const maxX = area.x + area.width - entry.width;
   const minY = area.y;
   const maxY = area.y + area.height - entry.height;
-  const dir = Math.random() < 0.5 ? -1 : 1;
-  const distance = 160 + Math.random() * 480;
-  let tx = Math.max(minX, Math.min(maxX, Math.round(x + dir * distance)));
-  // At a screen edge: walk the other way instead of standing still.
-  if (Math.abs(tx - x) < 60) tx = Math.max(minX, Math.min(maxX, Math.round(x - dir * distance)));
-  const ty = Math.max(minY, Math.min(maxY, Math.round(y + (Math.random() * 160 - 80))));
+  // Where the other kids are (and are heading) — a walk must not bump into them.
+  const others = otherCharRects(entry);
+  const margin = Math.round(18 * (entry.width / W));
+  const stacked = others.some((o) => rectsOverlap(charRectAt(entry, x, y), o, 0));
+  let target = null;
+  // Try a few random headings; keep the first one whose whole path is clear.
+  for (let attempt = 0; attempt < 10 && !target; attempt++) {
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    const distance = 140 + Math.random() * 460;
+    let tx = Math.max(minX, Math.min(maxX, Math.round(x + dir * distance)));
+    // At a screen edge: walk the other way instead of standing still.
+    if (Math.abs(tx - x) < 60) tx = Math.max(minX, Math.min(maxX, Math.round(x - dir * distance)));
+    const ty = Math.max(minY, Math.min(maxY, Math.round(y + (Math.random() * 140 - 70))));
+    if (Math.abs(tx - x) < 30 && Math.abs(ty - y) < 10) continue;
+    if (!pathIsClear(entry, x, y, tx, ty, others, margin, stacked)) continue;
+    target = { tx, ty };
+  }
+  if (!target) {
+    // The screen is crowded right now: stay put and try again a little later.
+    entry.nextWalkAt = Date.now() + 4000 + Math.random() * 4000;
+    return;
+  }
+  const tx = target.tx;
+  const ty = target.ty;
   const dx = tx - x;
   const dy = ty - y;
-  if (Math.abs(dx) < 30 && Math.abs(dy) < 10) return;
   const total = Math.hypot(dx, dy) || 1;
   const duration = Math.max(900, Math.min(9000, (total / 150) * 1000)); // ~150 px/s
   const walk = { fromX: x, fromY: y, targetX: tx, targetY: ty, dir: dx >= 0 ? 1 : -1, startedAt: Date.now(), duration, x, y, timer: null };
@@ -591,6 +720,14 @@ function wanderTick() {
   for (const entry of windows.values()) {
     if (entry.walk || entry.dragging || entry.win.isDestroyed()) continue;
     if (latestState && latestState.departing) continue; // hold position during the goodbye
+    // Two kids standing on top of each other (guest landed near the local kid, or the
+    // parent dragged one onto the other): step out of the way soon instead of waiting
+    // for the next random walk slot.
+    try {
+      const [px, py] = entry.win.getPosition();
+      const stacked = otherCharRects(entry).some((o) => rectsOverlap(charRectAt(entry, px, py), o, 0));
+      if (stacked && canWalkNow(entry) && (entry.nextWalkAt || 0) > now + 1500) entry.nextWalkAt = now + 800 + Math.random() * 1000;
+    } catch { /* ignore */ }
     if (now < (entry.nextWalkAt || 0)) continue;
     if (!canWalkNow(entry)) { entry.nextWalkAt = now + 5000; continue; }
     startWalk(entry);
@@ -603,10 +740,12 @@ function walkToCenter(entry) {
   stopWalk(entry, false);
   let x; let y;
   try { [x, y] = entry.win.getPosition(); } catch { return; }
-  const display = screen.getDisplayNearestPoint({ x: Math.round(x + entry.width / 2), y: Math.round(y + entry.height / 2) });
+  const display = displayOf(entry, x, y);
   const area = display.workArea;
+  // Centre the character itself (not the taller window, whose top is bubble space).
+  const scale = entry.width / W;
   const tx = Math.round(area.x + (area.width - entry.width) / 2);
-  const ty = Math.round(area.y + (area.height - entry.height) / 2);
+  const ty = Math.max(area.y, Math.min(area.y + area.height - entry.height, Math.round(area.y + area.height / 2 - (CHAR_TOP + CHAR_BOX.h / 2) * scale)));
   const dx = tx - x;
   const dy = ty - y;
   if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
@@ -626,7 +765,7 @@ function walkToCenter(entry) {
   walk.timer = setInterval(tick, 16);
   walk.timer.unref?.();
   tick();
-  setTimeout(() => { if (entry.walk === walk) { clearInterval(walk.timer); entry.walk = null; notifyWalk(entry, false, walk.dir); positions[entry.petId] = { x: walk.x, y: walk.y }; savePositions(); } }, duration + 120).unref?.();
+  setTimeout(() => { if (entry.walk === walk) { clearInterval(walk.timer); entry.walk = null; notifyWalk(entry, false, walk.dir); positions[entry.petId] = { x: walk.x, y: walk.y, lay: LAYOUT_VERSION }; savePositions(); } }, duration + 120).unref?.();
   log(`departure walk pet=${entry.petId} -> center ${tx},${ty} (${Math.round(duration)}ms)`);
 }
 

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { SKINS } from './lib/skins.js';
+import { CHARACTERS, characterPack, normalizeCharacter } from './lib/characters.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
@@ -30,24 +31,47 @@ export const inject = ['webServer'];
 // Original dsh-pet visuals (unmodified webm files, see assets/NOTICE.md).
 const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url));
 const PACKAGE_ASSETS = fileURLToPath(new URL('./assets/', import.meta.url));
-const ACTIONS_DIR = join(PACKAGE_ASSETS, 'actions');
-/** Allowed webm assets: every original action filename plus page-fallback aliases. */
-const ASSET_MAP = new Map();
-try {
-  const manifest = JSON.parse(readFileSync(join(ACTIONS_DIR, 'index.json'), 'utf8'));
-  const add = (alias, file) => {
-    if (typeof file === 'string' && file.endsWith('.webm') && !/[\\/]/.test(file)) ASSET_MAP.set(alias, join(ACTIONS_DIR, file));
-  };
-  add('pet-idle.webm', manifest.idle);
-  add('pet-wave.webm', '点击回应-元气挥手.webm');
-  add('pet-happy.webm', '点击回应-开心跃动.webm');
-  add('pet-drag.webm', manifest.drag);
-  for (const file of [manifest.idle, manifest.turn, manifest.drag, ...(manifest.clicks || [])]) add(file, file);
-  for (const category of manifest.categories || []) {
-    for (const file of category.actions || []) add(file, file);
+const DEFAULT_ACTIONS_DIR = join(PACKAGE_ASSETS, 'actions');
+
+/**
+ * Allowed webm assets per character: every original action filename plus the
+ * page-fallback aliases. A pack that is not on disk simply contributes nothing, and
+ * lookups fall back to the original pack, so a half-installed skin still animates.
+ */
+const ASSET_MAPS = new Map();
+
+function buildAssetMap(dir) {
+  const map = new Map();
+  try {
+    const manifest = JSON.parse(readFileSync(join(dir, 'index.json'), 'utf8'));
+    const add = (alias, file) => {
+      if (typeof file === 'string' && file.endsWith('.webm') && !/[\\/]/.test(file)) map.set(alias, join(dir, file));
+    };
+    add('pet-idle.webm', manifest.idle);
+    add('pet-wave.webm', '点击回应-元气挥手.webm');
+    add('pet-happy.webm', '点击回应-开心跃动.webm');
+    add('pet-drag.webm', manifest.drag);
+    for (const file of [manifest.idle, manifest.turn, manifest.drag, ...(manifest.clicks || [])]) add(file, file);
+    for (const category of manifest.categories || []) {
+      for (const file of category.actions || []) add(file, file);
+    }
+  } catch {
+    /* missing manifest: the route simply returns 404 and the page fallback stays empty */
   }
-} catch {
-  /* missing manifest: asset route simply returns 404 and the page fallback stays empty */
+  return map;
+}
+
+ASSET_MAPS.set('actions', buildAssetMap(DEFAULT_ACTIONS_DIR));
+for (const character of CHARACTERS) {
+  if (character.pack === 'actions') continue;
+  const dir = join(PACKAGE_ASSETS, character.pack);
+  if (existsSync(dir)) ASSET_MAPS.set(character.pack, buildAssetMap(dir));
+}
+
+/** Resolve one clip for one character, falling back to the original pack. */
+function resolveAsset(species, name) {
+  const pack = characterPack(normalizeCharacter(species));
+  return ASSET_MAPS.get(pack)?.get(name) || ASSET_MAPS.get('actions')?.get(name) || null;
 }
 
 /** Locate the Electron runtime used for the native transparent desktop-pet window. */
@@ -71,8 +95,8 @@ function resolveElectronBinary() {
 }
 
 /** Serve one bundled animation (with single-range support for <video>). */
-function serveAsset(name, req, res) {
-  const file = ASSET_MAP.get(name);
+function serveAsset(name, req, res, species) {
+  const file = resolveAsset(species, name);
   if (!file) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('not found');
@@ -520,6 +544,7 @@ export function apply(ctx, config) {
         deviceName: identity.state.deviceName,
         adopted: identity.isAdopted(),
         skin: identity.petSkin(),
+        species: identity.petSpecies(),
         petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
         kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
         parentTitle: identity.state.parentTitle || '家长',
@@ -537,6 +562,7 @@ export function apply(ctx, config) {
       },
       // Coat presets for the 毛色 picker (the look itself is the shipped character).
       skins: SKINS,
+      characters: CHARACTERS,
       policy: {
         allowOutgoing: identity.state.allowOutgoing !== false,
         allowIncoming: identity.state.allowIncoming !== false,
@@ -1069,7 +1095,12 @@ export function apply(ctx, config) {
     const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) || '/' : url.pathname;
     const method = req.method || 'GET';
     if (method === 'GET' && path.startsWith('/asset/')) {
-      serveAsset(decodeURIComponent(path.slice('/asset/'.length)), req, res);
+      // /asset/<name> keeps working for the original character; /asset/<character>/<name>
+      // picks a different pack, which is what a visiting kid of another look needs.
+      const rest = decodeURIComponent(path.slice('/asset/'.length));
+      const slash = rest.indexOf('/');
+      const [species, name] = slash >= 0 ? [rest.slice(0, slash), rest.slice(slash + 1)] : ['whale', rest];
+      serveAsset(name, req, res, species);
       return;
     }
     let body = {};
@@ -1204,6 +1235,21 @@ export function apply(ctx, config) {
         } else {
           identity.pushBubble({ petId: localIds()[0] || 'main', kind: 'greet', text: '你看我新颜色，好看嘛～', durationMs: 6000 });
           payload = { ok: true, skin, pet: identity.availableLocalPets()[0] || null };
+        }
+      }
+    } else if (method === 'POST' && path === '/pet/species') {
+      // Swapping the character swaps which animation pack every renderer pulls from,
+      // so the desktop helper and the page overlay both pick it up on their next poll.
+      if (!identity.isAdopted()) {
+        payload = { ok: false, reason: 'not-adopted', message: '先领养一个孩子' };
+      } else {
+        const species = identity.setPetSpecies(body.species);
+        if (!species) {
+          payload = { ok: false, reason: 'bad-request', message: '没有可换形象的孩子' };
+        } else {
+          const label = CHARACTERS.find((c) => c.id === species)?.name || species;
+          identity.pushBubble({ petId: localIds()[0] || 'main', kind: 'greet', text: `我换好啦，现在是${label}～`, durationMs: 6000 });
+          payload = { ok: true, species, pet: identity.availableLocalPets()[0] || null };
         }
       }
     } else if (method === 'POST' && path === '/appearance') {

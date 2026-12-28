@@ -56,7 +56,7 @@ test('walking and size controls are wired through host, web fallback and desktop
   assert.match(index, /setPetSize\(payload\?\.petSize\)/);
   assert.match(renderer, /walk: '轻快摇摆舞\.webm'/);
   assert.match(renderer, /petEl\.style\.transform = 'scale\('/);
-  assert.match(renderer, /stage\.width \* \(150 \/ 462\)/);
+  assert.match(renderer, /layout\.charX \/ layout\.w/);
   assert.match(html, /#pet\.walking \.dpr-film/);
   assert.match(preload, /onWalk\(callback\)/);
 });

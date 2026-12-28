@@ -8,7 +8,7 @@
     margin: 0;
     padding: 0;
     width: 462px;
-    height: 380px;
+    height: 560px; /* 380 + 180: the top strip is reserved for the speech bubble */
     overflow: hidden;
     background: transparent;
     user-select: none;
@@ -20,7 +20,7 @@
     left: 0;
     top: 0;
     width: 462px;
-    height: 380px;
+    height: 560px;
     transform-origin: top left;
     cursor: grab;
     touch-action: none;
@@ -61,7 +61,7 @@
   .dpr-film {
     position: absolute;
     left: 0;
-    top: 96px;
+    top: 276px; /* 96 + 180: leaves room above for the bubble */
     width: 462px;
     height: 260px;
     object-fit: contain;
