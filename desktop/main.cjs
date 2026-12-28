@@ -343,6 +343,30 @@ ipcMain.on('pet:menu', (event) => {
   const neighbors = latestState && Array.isArray(latestState.neighbors) ? latestState.neighbors : [];
   const template = [];
 
+  // A visiting kid (the neighbour's child): the only thing you can do for them is
+  // send them home — the host asks their own machine to fetch them back.
+  if (entry.pet && entry.pet.guest) {
+    const guestName = entry.pet.name || '小客人';
+    const sendHome = async () => {
+      try {
+        const body = await localAction('/local/send-home', {
+          fromInstanceId: entry.pet.fromInstanceId || '',
+          petId: entry.pet.id || '',
+        });
+        if (!body || body.ok !== true) throw new Error(reasonText[body && body.reason] || (body && body.reason) || '没送成');
+        log(`sent guest home -> ${guestName}`);
+        notify(`${guestName} 回家啦，路上小心～`);
+        void pollHost();
+      } catch (error) {
+        const text = `送 ${guestName} 回家失败：${error && error.message ? error.message : error}`;
+        log(text);
+        notify(text);
+      }
+    };
+    template.push({ label: `🏠 送 ${guestName} 回家`, click: () => { void sendHome(); } });
+    template.push({ type: 'separator' });
+  }
+
   // Local pet only: visit / feeding / gifts / games / break.
   if (entry.pet && !entry.pet.guest) {
     const canGoOut = latestState ? latestState.canGoOut !== false : false;

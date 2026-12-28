@@ -374,3 +374,69 @@ test('a fresh install stays childless until POST /adopt', async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('the host can send a visiting kid back to its own machine', async () => {
+  const homeA = mkdtempSync(join(tmpdir(), 'roam-e2e-host-a-'));
+  const homeB = mkdtempSync(join(tmpdir(), 'roam-e2e-host-b-'));
+  const portA = await freeUdpPort();
+  const portB = await freeUdpPort();
+  const base = { probeIntervalMs: 60000, peerTtlMs: 60000, tailnetImport: false, discoveryIntervalMs: 60000 };
+  const a = spawnNode(homeA, 'HostA', { ...base, pairingPort: portA });
+  const b = spawnNode(homeB, 'GuestB', { ...base, pairingPort: portB });
+  try {
+    const [readyA, readyB] = await Promise.all([a.ready, b.ready]);
+    const stateA = JSON.parse(readFileSync(join(homeA, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const stateB = JSON.parse(readFileSync(join(homeB, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const statusA = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+    const statusB = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
+    await sendBeacon(portA, stateB, statusB.httpPort, 'Mac-B');
+    await sendBeacon(portB, stateA, statusA.httpPort, 'Mac-A');
+    const seen = await waitFor(async () => {
+      const r = (await call(readyA.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
+      return (r.neighbors || []).some((n) => n.online) ? r : null;
+    });
+    assert.ok(seen, 'A should discover B');
+
+    // B sends its kid to A.
+    const visit = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
+    assert.equal(visit.body.ok, true, JSON.stringify(visit.body));
+    const hosted = await waitFor(async () => {
+      const d = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
+      return d.guests.length ? d : null;
+    });
+    assert.ok(hosted, 'A should be hosting the guest');
+    assert.equal(hosted.adopted, true);
+    // The neighbour is marked as the one whose kid is on our sofa.
+    const hostingPeer = (hosted.neighbors || []).find((n) => n.instanceId === stateB.instanceId);
+    assert.equal(hostingPeer.hosting, true, 'display marks the visiting household');
+    assert.equal(hostingPeer.accepting, false, 'going out is pointless while their kid is here');
+    // The decision comes from our own guest list, not from the neighbour's heartbeat:
+    // this test never exchanges a second hello, so the broadcast `away` is still false.
+    assert.match(hostingPeer.hostingName, /^Mac-GuestB的.+$/, 'the guest is labelled as belonging to them');
+
+    // Nothing to send home from B's side; A asks B to fetch its kid.
+    const empty = await call(readyA.origin, 'POST', '/dsh-desk-kid/guests/send-home', { migrationId: 'nope' });
+    assert.equal(empty.body.reason, 'unknown-visit');
+    const sent = await call(readyA.origin, 'POST', '/dsh-desk-kid/guests/send-home', {});
+    assert.equal(sent.body.ok, true, JSON.stringify(sent.body));
+
+    const backHome = await waitFor(async () => {
+      const d = (await call(readyB.origin, 'GET', '/dsh-desk-kid/display')).body;
+      return d.localPets.length && !d.away.length ? d : null;
+    });
+    assert.ok(backHome, 'B should have its kid back home');
+    const cleared = await call(readyA.origin, 'GET', '/dsh-desk-kid/display');
+    assert.deepEqual(cleared.body.guests, [], 'A no longer hosts anyone');
+    const journal = (await call(readyA.origin, 'GET', '/dsh-desk-kid/journal')).body;
+    assert.ok(JSON.stringify(journal).includes('被送回家'), 'the send-home is written into the journal');
+    // And now A's kid may go out.
+    const after = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
+    assert.equal((after.neighbors || []).find((n) => n.instanceId === stateB.instanceId).hosting, false);
+    assert.equal((after.neighbors || []).find((n) => n.instanceId === stateB.instanceId).accepting, true);
+  } finally {
+    a.child.kill('SIGTERM');
+    b.child.kill('SIGTERM');
+    rmSync(homeA, { recursive: true, force: true });
+    rmSync(homeB, { recursive: true, force: true });
+  }
+});

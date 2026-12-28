@@ -710,6 +710,7 @@ window.__ModuleLoader__.load({
             'outgoing-disabled': '你已关闭「允许到别人家串门」',
             'incoming-disabled': '对方现在不接待访客',
             'host-away': 'TA 家的孩子不在家，去也碰不上，先不去啦',
+            'guest-here': 'TA 家的孩子正在你家做客，先送 TA 回家再去',
             'no-kid': '那家还没领养孩子，等 TA 领养了再去',
             dnd: '当前是勿扰模式，桌宠不会出门',
             full: '对方客厅已经坐满啦（最多 6 只）',
@@ -943,9 +944,28 @@ window.__ModuleLoader__.load({
         policyRow('workLinkEnabled', '跟随 DSH 工作状态做动作', 'Agent 思考、调用工具、等待批准、完成、出错时，桌宠会切换原版对应的工作状态动画。'));
 
       // ---- incoming / outgoing status
+      const sendGuestHome = async (migrationId) => {
+        setBusy('sendhome:' + migrationId); setError(''); setMessage('');
+        try {
+          await api('/guests/send-home', 'POST', migrationId ? { migrationId } : {});
+          setMessage('已经通知对方来接孩子回家啦～');
+          await load();
+        } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
+      };
       const incomingCard = data.incoming
-        ? h('div', { style: S.card }, h('div', { style: S.nameRow }, h('span', { style: S.name }, '有客人在家'), h('span', { style: S.badgeOn }, data.incoming.from + ' 的 ' + data.incoming.petCount + ' 只桌宠')))
-        : null;
+        ? h('div', { style: S.card },
+            h('div', { style: S.nameRow },
+              h('span', { style: S.name }, '有客人在家'),
+              h('span', { style: S.badgeOn }, (data.incoming.from || '邻居') + ' 的 ' + (data.incoming.petCount || 0) + ' 只桌宠')),
+            h('div', { style: S.muted }, '客人是别人家的孩子。玩够了可以送 TA 回家——由对方自己把 TA 接回去，进度和数据都不会丢。'),
+            ...(data.incoming.visitors || []).map((v) => h('div', { key: v.migrationId, style: S.row },
+              h('span', null, (v.guestNames || []).join('、') || '小客人', ' 正在你家做客'),
+              h('button', {
+                style: S.btn,
+                disabled: busy === 'sendhome:' + v.migrationId,
+                onClick: () => sendGuestHome(v.migrationId),
+              }, busy === 'sendhome:' + v.migrationId ? '正在送…' : '🏠 送 TA 回家'))))
+          : null;
       const outgoingCard = outgoing.length
         ? h('div', { style: S.card }, h('div', { style: S.subTitle }, '在外面玩'),
             ...outgoing.map((v) => {
@@ -1302,7 +1322,7 @@ window.__ModuleLoader__.load({
       const reason = !data ? '正在读取孩子状态…'
         : isAway ? '把孩子叫回家吃饭'
           : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
-            : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了，先送 TA 回家吧' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
+            : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了。在「谁家小孩 → 有客人在家」里可以送 TA 回家' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
       const kidName = (data && data.kidName) || '大肥鱼';
       const parentTitle = (data && data.parentTitle) || '家长';
       const showMessage = (text) => {

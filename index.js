@@ -425,7 +425,28 @@ export function apply(ctx, config) {
       lastActivityAt = Date.now();
       return { ok: true, petSize: size };
     },
+    // Right-click on a visiting kid in the native helper: send that guest home.
+    localSendHome: async (payload) => {
+      const from = String(payload?.fromInstanceId || '');
+      const visits = identity.state.incomingVisits?.visits || {};
+      const visit = Object.values(visits).find((v) => v.sourceInstanceId === from)
+        || (Object.keys(visits).length === 1 ? Object.values(visits)[0] : null);
+      if (!visit) return { ok: false, reason: 'no-guests' };
+      const result = await sendGuestHome(visit.migrationId);
+      lastActivityAt = Date.now();
+      return result;
+    },
     onVisitAccepted: (info) => scheduleVisitChat(info),
+    // We are the guest-maker here: the host of the visit asks us to bring our own kid
+    // home. Run the normal recall so the pet data comes back through the verified
+    // transfer path rather than being deleted on the host.
+    onSendHome: async ({ migrationId }) => {
+      const visit = identity.state.outgoingVisits?.[migrationId];
+      if (!visit) return { ok: false, reason: 'unknown-visit' };
+      log('info', `[dsh-desk-kid] ${visit.peerName || '邻居'} 请我们接孩子回家`);
+      identity.pushBubble({ petId: localIds()[0] || 'main', kind: 'note', text: '爸爸喊我回家吃饭啦～', durationMs: 6000 });
+      return recallVisit(visit.peerInstanceId, migrationId);
+    },
     log,
   });
 
@@ -449,7 +470,8 @@ export function apply(ctx, config) {
       petCount: Array.isArray(peer.pets) ? peer.pets.length : 0,
       // A visit is pointless when the neighbor's own kid is out — nobody is home.
       away: peer.away === true,
-      accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true && peer.hasKid !== false,
+      accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true && peer.hasKid !== false
+        && !(identity.state.guests || []).some((g) => g.fromInstanceId === peer.instanceId),
       hasKid: peer.hasKid !== false,
       allowOutgoing: peer.allowOutgoing !== false,
       chatMaxRounds: Number(peer.chatMaxRounds) || 0,
@@ -546,7 +568,13 @@ export function apply(ctx, config) {
             from: identity.state.incomingVisits.sourceName,
             petCount: identity.state.incomingVisits.guestIds?.length || 0,
             count: identity.state.incomingVisits.count || identity.state.incomingVisits.visits ? Object.keys(identity.state.incomingVisits.visits || {}).length : 1,
-            visitors: identity.incomingVisitList().map((v) => ({ from: v.sourceName, sourceInstanceId: v.sourceInstanceId, petCount: v.guestIds?.length || 0 })),
+            visitors: identity.incomingVisitList().map((v) => ({
+              migrationId: v.migrationId,
+              from: v.sourceName,
+              sourceInstanceId: v.sourceInstanceId,
+              guestNames: (v.guestIds || []).map((id) => (identity.state.guests || []).find((g) => g.id === id)?.name || '小客人'),
+              petCount: v.guestIds?.length || 0,
+            })),
           }
         : null,
     };
@@ -631,7 +659,10 @@ export function apply(ctx, config) {
           instanceId: p.instanceId,
           name: p.alias || p.deviceName,
           kidName: p.hasKid === false ? '' : (p.kidName || ''),
-          accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true && p.hasKid !== false,
+          accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true && p.hasKid !== false
+            // Our own guest list beats a possibly stale "away" broadcast: if their kid is
+            // here, going there means the kids still would not meet.
+            && !visitingFrom.has(p.instanceId),
           away: p.away === true,
           hosting: visitingFrom.has(p.instanceId),
           hostingName: (identity.state.guests || []).find((g) => g.fromInstanceId === p.instanceId)?.name || '',
@@ -781,6 +812,11 @@ export function apply(ctx, config) {
       identity.addReturnNote(peer.alias || peer.deviceName, '那家还没领养孩子，没玩成');
       return { ok: false, reason: 'no-kid' };
     }
+    // Their kid is visiting us right now: both houses would end up empty.
+    if ((identity.state.guests || []).some((g) => g.fromInstanceId === peerInstanceId)) {
+      identity.addReturnNote(peer.alias || peer.deviceName, 'TA 家的孩子正在我家，没能去玩');
+      return { ok: false, reason: 'guest-here' };
+    }
     // Pre-check the last-known state: if the neighbor's kid is out, don't even leave home.
     if (peer.away === true) {
       identity.addReturnNote(peer.alias || peer.deviceName, 'TA 家的孩子不在家');
@@ -907,6 +943,33 @@ export function apply(ctx, config) {
     }, 4000);
     timer.unref?.();
     visitChatTimers.set(info.migrationId, timer);
+  }
+
+  /** Ask the neighbour whose kid is visiting us to bring it home. */
+  async function sendGuestHome(migrationId) {
+    const visit = identity.state.incomingVisits?.visits?.[migrationId];
+    if (!visit) return { ok: false, reason: 'unknown-visit' };
+    const peerId = visit.sourceInstanceId;
+    const peer = identity.state.peers[peerId];
+    const address = peer?.lastAddress || peer?.addresses?.[0];
+    if (!address) return { ok: false, reason: 'no-address' };
+    const msg = discovery.signedBase({ t: 'send-home', migrationId }, identity.peerKey(peerId));
+    let body = null;
+    try {
+      const res = await fetch(`http://${address}/roam/send-home`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(msg),
+      });
+      body = await res.json();
+    } catch {
+      return { ok: false, reason: 'unreachable' };
+    }
+    if (body?.ok !== true) return { ok: false, reason: body?.reason || 'declined' };
+    const who = visit.sourceName || peer?.alias || peer?.deviceName || '小客人';
+    identity.addReturnNote(peer?.alias || peer?.deviceName || '邻居', `${who} 玩完了，被送回家`);
+    log('info', `[dsh-desk-kid] sent guest ${migrationId} home to ${peerId}`);
+    return { ok: true, migrationId, to: who };
   }
 
   async function recallVisit(peerInstanceId, migrationId) {
@@ -1170,6 +1233,19 @@ export function apply(ctx, config) {
       payload = await summarizePortraitNow({ manual: true });
     } else if (method === 'POST' && path === '/roam') {
       payload = await sendVisit(body.instanceId, body.petIds);
+    } else if (method === 'POST' && path === '/guests/send-home') {
+      const visits = identity.state.incomingVisits?.visits || {};
+      const all = Object.keys(visits);
+      if (!all.length) {
+        payload = { ok: false, reason: 'no-guests', message: '家里现在没有客人' };
+      } else if (body.migrationId && !visits[body.migrationId]) {
+        payload = { ok: false, reason: 'unknown-visit', message: '这位客人已经不在家了' };
+      } else {
+        const targets = body.migrationId ? [body.migrationId] : all;
+        const results = [];
+        for (const id of targets) results.push(await sendGuestHome(id));
+        payload = { ok: results.every((r) => r.ok), results, ...(await neighborsPayload()) };
+      }
     } else if (method === 'POST' && path === '/recall') {
       payload = await recallVisit(body.instanceId, body.migrationId);
     } else if (method === 'POST' && path === '/say') {

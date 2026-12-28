@@ -478,3 +478,25 @@ test('the go-out button renames itself while a friend is visiting', () => {
   const src = client.slice(client.indexOf('const canGoOut = Boolean'));
   assert.ok(src.indexOf('const hostingWho =') < src.indexOf('const title ='), 'declaration order');
 });
+
+test('sending a guest home is reachable from settings, the sidebar tooltip and the guest context menu', () => {
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../lib/server.js', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  // host protocol: host asks, visitor fetches its own kid back through the normal recall
+  assert.match(server, /path === '\/roam\/send-home'/);
+  assert.match(index, /onSendHome: async \(\{ migrationId \}\) => \{/);
+  assert.match(index, /async function sendGuestHome\(migrationId\)/);
+  assert.match(index, /path === '\/guests\/send-home'/);
+  assert.match(server, /'\/local\/send-home': localSendHome/);
+  assert.match(index, /localSendHome: async \(payload\) => \{/);
+  // settings card: a button per visitor
+  assert.match(client, /'🏠 送 TA 回家'/);
+  assert.match(client, /api\('\/guests\/send-home', 'POST'/);
+  assert.match(client, /有客人在家/);
+  // guest context menu in the native helper
+  assert.match(main, /if \(entry\.pet && entry\.pet\.guest\) \{/);
+  assert.match(main, /label: `🏠 送 \$\{guestName\} 回家`/);
+  assert.match(main, /localAction\('\/local\/send-home'/);
+});
