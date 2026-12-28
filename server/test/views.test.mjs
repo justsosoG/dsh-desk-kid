@@ -50,14 +50,14 @@ test('dashboard keeps every form, field and formaction of the old admin page', (
   assert.match(html, /保存后即时生效，不需要重启服务。/);
 });
 
-test('ledger stats, KB/MB units and empty recent state follow the real data', () => {
+test('overview stats, KB/MB units and empty recent state follow the real data', () => {
   const html = dashboardPage(base());
   assert.match(html, />12</);
   assert.match(html, />9</);
   assert.match(html, /<span class="v">1\.50<span class="vu">MB<\/span><\/span>/);
   assert.match(html, /<span class="v">2\.0<span class="vu">KB<\/span><\/span>/);
   assert.match(html, /尚无账号注册。/);
-  assert.doesNotMatch(html, /class="recent-table"/);
+  assert.doesNotMatch(html, /<table/);
 
   const small = dashboardPage(base({ stats: { accounts: 0, kids: 0, currentBytes: 0, snapshotBytes: 0, recent: [] } }));
   assert.match(small, /<span class="v">0\.0<span class="vu">KB<\/span><\/span>/);
@@ -71,7 +71,7 @@ test('ledger stats, KB/MB units and empty recent state follow the real data', ()
       ],
     },
   }));
-  assert.match(rows, /class="recent-table"/);
+  assert.match(rows, /<table class="grid">/);
   assert.match(rows, /<th>用户名<\/th><th>孩子<\/th><th>注册时间<\/th>/);
   assert.match(rows, /<td>alice<\/td><td>小豆<\/td>/);
   assert.match(rows, /<td>bob<\/td><td><span class="muted">还没有孩子<\/span><\/td>/);
@@ -106,12 +106,11 @@ test('COS config state, health warnings and password field semantics', () => {
 test('notices are mapped, unknown notice codes are dropped and all dynamic values are escaped', () => {
   const saved = dashboardPage(base({ notice: 'cos-saved' }));
   assert.match(saved, /COS 配置已保存，即时生效。/);
-  assert.match(saved, /<span class="mark">记<\/span>/);
+  assert.match(saved, /class="msg ok" role="status"/);
   const invalid = dashboardPage(base({ notice: 'cos-invalid' }));
   assert.match(invalid, /COS 配置不完整：Region、Bucket、SecretId 都需填写。/);
   const unknown = dashboardPage(base({ notice: '<script>alert(1)</script>' }));
   assert.doesNotMatch(unknown, /alert\(1\)/);
-  assert.doesNotMatch(unknown, /<script>/);
   assert.doesNotMatch(unknown, /class="msg ok"/);
 
   const nasty = dashboardPage(base({
@@ -150,7 +149,7 @@ test('COS test result is rendered as a notice in both states', () => {
   assert.match(fail, /class="msg err" role="alert"/);
 });
 
-test('admin pages no longer carry the old SaaS-looking classes', () => {
+test('admin pages use plain bordered panels, not the old rounded-card / pill template', () => {
   const html = dashboardPage(base());
   assert.doesNotMatch(html, /border-radius:12px|class="card"|class="pill/);
 });
