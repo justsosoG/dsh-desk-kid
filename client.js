@@ -522,8 +522,277 @@ window.__ModuleLoader__.load({
       '.dpr-swatch:disabled{opacity:.5;cursor:not-allowed}',
     ].join('\n');
 
-    function RoamSettings() {
-      const [data, setData] = useState(null);
+
+    // ---- New-device start panel -------------------------------------------------
+    // A fresh install has no kid. Clicking 「领养孩子」 opens a modal with two ways in:
+    //   1) 领养新孩子   — optionally register a cloud account in the same step (auto-backup on)
+    //   2) 已有孩子搬到新家 — log in to the old account and claim the kid (old device auto-unadopts)
+    // The same panel is rendered inline inside the settings card on such devices.
+    const ADOPT_START_CSS = [
+      '.dpr-modal{position:fixed;inset:0;z-index:1200;display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box;background:rgba(12,17,25,.5);overflow-y:auto}',
+      '.dpr-modal-card{width:100%;max-width:480px;max-height:calc(100vh - 36px);max-height:calc(100dvh - 36px);overflow-y:auto;box-sizing:border-box;padding:18px 18px 16px;border-radius:16px;border:.5px solid var(--dsw-alias-border-l2,rgba(128,128,128,.35));background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1c1c1e);box-shadow:0 24px 64px rgba(0,0,0,.3);font:inherit;font-size:14px;line-height:1.55}',
+      '.dpr-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}',
+      '.dpr-modal-title{margin:0;font-size:16px;font-weight:600;line-height:1.4}',
+      '.dpr-modal-sub{margin-top:3px;font-size:12.5px;line-height:1.5;color:var(--dsw-alias-label-secondary,#666)}',
+      '.dpr-modal-x{flex:none;width:28px;height:28px;border:none;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary,#888);font:inherit;font-size:20px;line-height:1;cursor:pointer}',
+      '.dpr-modal-x:hover{background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.1));color:var(--dsw-alias-label-primary,#111)}',
+      '.dpr-start-tabs{display:flex;gap:4px;margin:0 0 14px;padding:3px;border-radius:10px;background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.08))}',
+      '.dpr-modal .dpr-start-tabs{margin-top:14px}',
+      '.dpr-start-tab{flex:1 1 0;min-width:0;padding:7px 8px;border:none;border-radius:8px;background:transparent;color:var(--dsw-alias-label-secondary,#666);font:inherit;font-size:13px;line-height:1.4;cursor:pointer;white-space:nowrap}',
+      '.dpr-start-tab.is-on{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#111);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}',
+      '.dpr-start-tab:disabled{opacity:.6;cursor:default}',
+      '.dpr-start-hint{margin:0 0 12px;font-size:12.5px;line-height:1.65;color:var(--dsw-alias-label-secondary,#666)}',
+      '.dpr-start-field{display:flex;flex-direction:column;gap:5px;margin-bottom:10px;font-size:12.5px;color:var(--dsw-alias-label-secondary,#666)}',
+      '.dpr-start-field input{display:block;width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--dsw-alias-border-primary,rgba(128,128,128,.35));border-radius:8px;background:var(--dsw-alias-bg-primary,transparent);color:var(--dsw-alias-label-primary,inherit);font:inherit;font-size:14px;line-height:1.4;outline:none}',
+      '.dpr-start-field input:focus{border-color:#4d6bfe;box-shadow:0 0 0 2px rgba(77,107,254,.16)}',
+      '.dpr-start-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}',
+      '.dpr-start-btn{font:inherit;font-size:13.5px;line-height:1.2;padding:8px 16px;border-radius:8px;border:1px solid var(--dsw-alias-border-primary,rgba(128,128,128,.35));background:transparent;color:inherit;cursor:pointer;white-space:nowrap}',
+      '.dpr-start-btn:hover:not(:disabled){background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.08))}',
+      '.dpr-start-btn.primary{border-color:#2f6feb;background:#2f6feb;color:#fff}',
+      '.dpr-start-btn.primary:hover:not(:disabled){border-color:#245bd0;background:#245bd0}',
+      '.dpr-start-btn:disabled{opacity:.45;cursor:not-allowed}',
+      '.dpr-start-link{border:none;background:none;padding:0;font:inherit;font-size:12.5px;line-height:1.6;color:var(--dsw-alias-label-secondary,#666);text-decoration:underline;text-underline-offset:2px;cursor:pointer}',
+      '.dpr-start-link:hover:not(:disabled){color:var(--dsw-alias-label-primary,#111)}',
+      '.dpr-start-link:disabled{opacity:.5;cursor:not-allowed}',
+      '.dpr-start-msg{margin:0 0 10px;padding:8px 10px;border-radius:8px;font-size:12.5px;line-height:1.6}',
+      '.dpr-start-msg.err{background:rgba(217,79,61,.1);color:#d94f3d}',
+      '.dpr-start-msg.ok{background:rgba(31,143,74,.1);color:#1f8f4a}',
+      '.dpr-start-cloud{margin:0 0 12px;padding:9px 11px;border-radius:8px;background:var(--dsw-alias-bg-secondary,rgba(128,128,128,.07));font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-secondary,#666)}',
+      '.dpr-start-cloud b{color:var(--dsw-alias-label-primary,#111);font-weight:600}',
+      '.dpr-start :focus-visible{outline:2px solid #4d6bfe;outline-offset:2px}',
+      '.dpr-start-field input:focus-visible{outline:none}',
+    ].join('\n');
+
+    function AdoptStart(props) {
+      const modal = props.variant === 'modal';
+      const [mode, setMode] = useState(props.initialMode === 'move' ? 'move' : 'adopt');
+      const [status, setStatus] = useState(null); // /cloud/status payload; null while loading
+      const [name, setName] = useState('');
+      const [username, setUsername] = useState('');
+      const [password, setPassword] = useState('');
+      const [code, setCode] = useState('');
+      const [busy, setBusy] = useState('');
+      const [err, setErr] = useState('');
+      const [note, setNote] = useState('');
+      const alive = useRef(true);
+
+      const refreshStatus = useCallback(async () => {
+        try {
+          const next = await api('/cloud/status');
+          if (alive.current) setStatus(next);
+          return next;
+        } catch (e) {
+          const fallback = { ok: true, loggedIn: false, username: '', cloud: null, local: { adopted: false } };
+          if (alive.current) setStatus(fallback);
+          return fallback;
+        }
+      }, []);
+
+      useEffect(() => {
+        alive.current = true;
+        refreshStatus();
+        return () => { alive.current = false; };
+      }, [refreshStatus]);
+
+      // Escape closes the popup (inline settings panel ignores it).
+      useEffect(() => {
+        if (!modal || typeof props.onClose !== 'function') return undefined;
+        const onKey = (ev) => { if (ev.key === 'Escape') props.onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [modal, props.onClose]);
+
+      const s = status || { ok: true, loggedIn: false, username: '', cloud: null, local: { adopted: false } };
+      const statusLoading = status === null;
+      const loggedIn = Boolean(s.loggedIn);
+      const cloudKid = s.cloud || null;
+      const cloudFmtTime = (ms) => (Number(ms) > 0 ? new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false }) : '—');
+
+      const switchMode = (next) => {
+        if (busy) return;
+        setMode(next === 'move' ? 'move' : 'adopt');
+        setErr(''); setNote('');
+      };
+      const done = (result) => { if (typeof props.onDone === 'function') props.onDone(result); };
+      const fail = (e) => setErr((e && e.message) || String(e));
+
+      // 领养新孩子. Without registration it still works offline; with registration the
+      // account is created first so a taken username / wrong invite code changes nothing locally.
+      const submitAdopt = async (withRegister) => {
+        if (busy || statusLoading) return;
+        setErr(''); setNote('');
+        if (cloudKid) { setErr('这个账号的云端已经有孩子了，请用「已有孩子搬到新家」把 TA 接回来'); return; }
+        const cleanName = name.trim();
+        if (cleanName.length > 24) { setErr('名字最多 24 个字符'); return; }
+        if (withRegister) {
+          const u = username.trim();
+          if (!/^[A-Za-z0-9_]{3,32}$/.test(u)) { setErr('用户名需为 3–32 位字母、数字或下划线'); return; }
+          if (password.length < 8) { setErr('密码至少 8 位'); return; }
+        }
+        setBusy(withRegister ? 'register' : 'adopt');
+        let registered = false;
+        try {
+          let usedName = s.username || '';
+          if (withRegister) {
+            await api('/cloud/register', 'POST', { username: username.trim(), password, code: code.trim() });
+            registered = true;
+            usedName = username.trim();
+          }
+          let r;
+          try {
+            r = await api('/adopt', 'POST', cleanName ? { name: cleanName } : {});
+          } catch (e) {
+            // Account created but the name was refused: say so, keep the form usable.
+            if (registered && alive.current) {
+              setBusy('');
+              fail({ message: '已注册并登录云端账号，但领养没成功：' + ((e && e.message) || e) });
+              refreshStatus();
+              return;
+            }
+            throw e;
+          }
+          const kidName = (r && r.kidName) || cleanName || '大肥鱼';
+          await refreshStatus();
+          if (!alive.current) return;
+          setBusy('');
+          const onCloud = registered || loggedIn;
+          done({ message: onCloud
+            ? '「' + kidName + '」到家啦，已登录云端账号「' + usedName + '」，稍后会自动备份到云端。'
+            : '「' + kidName + '」到家啦。之后可以在「设置 → 谁家小孩 → 云端备份」里注册账号，开启自动备份。' });
+        } catch (e) {
+          if (!alive.current) return;
+          setBusy('');
+          fail(e);
+          refreshStatus();
+        }
+      };
+
+      // 已有孩子搬到新家: log in if needed, then claim + download + decrypt the cloud kid.
+      const submitLoginRestore = async () => {
+        if (busy || statusLoading) return;
+        setErr(''); setNote('');
+        if (loggedIn) {
+          if (!cloudKid) { setMode('adopt'); setNote('这个账号的云端还没有孩子档案，可以直接领养一个新孩子，之后会自动备份。'); return; }
+          setBusy('restore');
+          try {
+            const r = await api('/cloud/restore', 'POST', {});
+            const st = await refreshStatus();
+            if (!alive.current) return;
+            setBusy('');
+            const kidName = (st && st.local && st.local.kidName) || '';
+            done({ message: (r && r.message) || (kidName ? '「' + kidName + '」已经到家啦' : '孩子已经搬回来了') });
+          } catch (e) {
+            if (!alive.current) return;
+            setBusy('');
+            fail(e);
+            refreshStatus();
+          }
+          return;
+        }
+        const u = username.trim();
+        if (!u || !password) { setErr('请输入用户名和密码'); return; }
+        setBusy('login');
+        try {
+          await api('/cloud/login', 'POST', { username: u, password });
+          const st = await refreshStatus();
+          if (!alive.current) return;
+          if (!st || !st.cloud) {
+            setBusy('');
+            setMode('adopt');
+            setNote('登录成功，但这个账号的云端还没有孩子档案。可以在这里直接领养一个新孩子，之后会自动备份。');
+            return;
+          }
+          setBusy('restore');
+          const r = await api('/cloud/restore', 'POST', {});
+          const st2 = await refreshStatus();
+          if (!alive.current) return;
+          setBusy('');
+          const kidName = (st2 && st2.local && st2.local.kidName) || '';
+          done({ message: (r && r.message) || (kidName ? '「' + kidName + '」已经到家啦' : '孩子已经搬回来了') });
+        } catch (e) {
+          if (!alive.current) return;
+          setBusy('');
+          fail(e);
+          refreshStatus();
+        }
+      };
+
+      const blockedAdopt = Boolean(cloudKid); // a logged-in account that already owns a kid would conflict with a second one
+      const busyAdopt = busy === 'adopt' || busy === 'register';
+      const busyMove = busy === 'login' || busy === 'restore';
+
+      const errBox = err ? h('div', { className: 'dpr-start-msg err', role: 'alert' }, err) : null;
+      const noteBox = note ? h('div', { className: 'dpr-start-msg ok', role: 'status' }, note) : null;
+
+      const adoptPane = h('div', { className: 'dpr-start-pane' },
+        blockedAdopt
+          ? h(React.Fragment, null,
+              h('p', { className: 'dpr-start-hint' }, '你登录的云端账号「' + (s.username || '') + '」里已经有一个孩子，新的孩子会和云端档案冲突，所以不能直接领养。'),
+              h('div', { className: 'dpr-start-cloud' },
+                h('div', null, h('b', null, '云端孩子：'), (cloudKid.meta && cloudKid.meta.kidName) || '—'),
+                h('div', null, '版本 ' + cloudKid.revision + (cloudKid.homeDeviceName ? ' · 住在「' + cloudKid.homeDeviceName + '」' : '') + ' · 更新于 ' + cloudFmtTime(cloudKid.updatedAt))),
+              h('p', { className: 'dpr-start-hint' }, '把孩子接回来最省事；如果确实想重新养一个，可以稍后在「设置 → 谁家小孩 → 云端备份」里退出登录或删除云端档案后再领养。'),
+              h('div', { className: 'dpr-start-row' },
+                h('button', { type: 'button', className: 'dpr-start-btn primary', disabled: Boolean(busy), onClick: () => switchMode('move') }, '去把云端的孩子接回来')))
+          : h(React.Fragment, null,
+              h('p', { className: 'dpr-start-hint' }, loggedIn
+                ? '已登录云端账号「' + (s.username || '') + '」，领养后会自动把 TA 备份到云端（端到端加密，服务器只见密文）。'
+                : '第一次用？给孩子起个名字，再注册一个云端备份账号：孩子数据端到端加密，服务器只见密文；换电脑时登录同一账号就能把 TA 接回来。忘记密码无法找回，请牢记。'),
+              h('label', { className: 'dpr-start-field' }, h('span', null, '孩子的名字（可留空）'),
+                h('input', { type: 'text', maxLength: 24, placeholder: '留空就叫「大肥鱼」', value: name, autoFocus: true, onChange: (ev) => setName(ev.target.value) })),
+              loggedIn ? null : h(React.Fragment, null,
+                h('label', { className: 'dpr-start-field' }, h('span', null, '云端备份用户名'),
+                  h('input', { type: 'text', placeholder: '3–32 位字母、数字或下划线', autoComplete: 'username', maxLength: 32, value: username, onChange: (ev) => setUsername(ev.target.value) })),
+                h('label', { className: 'dpr-start-field' }, h('span', null, '云端备份密码（至少 8 位）'),
+                  h('input', { type: 'password', placeholder: '至少 8 位，忘记无法找回', autoComplete: 'new-password', maxLength: 128, value: password, onChange: (ev) => setPassword(ev.target.value), onKeyDown: (ev) => { if (ev.key === 'Enter') submitAdopt(true); } })),
+                h('label', { className: 'dpr-start-field' }, h('span', null, '邀请码（可选，管理员开启时需要）'),
+                  h('input', { type: 'text', placeholder: '没有可不填', maxLength: 64, value: code, onChange: (ev) => setCode(ev.target.value) }))),
+              errBox, noteBox,
+              h('div', { className: 'dpr-start-row' },
+                h('button', { type: 'button', className: 'dpr-start-btn primary', disabled: busyAdopt || Boolean(busy) || statusLoading, onClick: () => submitAdopt(!loggedIn) },
+                  busy === 'register' ? '正在注册并领养…' : busy === 'adopt' ? '正在领养…' : (loggedIn ? '领养孩子' : '注册并领养')),
+                loggedIn ? null : h('button', { type: 'button', className: 'dpr-start-link', disabled: Boolean(busy) || statusLoading, onClick: () => submitAdopt(false) }, '暂不注册，先领养'))));
+
+      const movePane = h('div', { className: 'dpr-start-pane' },
+        h('p', { className: 'dpr-start-hint' }, loggedIn
+          ? '已登录云端账号「' + (s.username || '') + '」。' + (cloudKid ? '点下面的按钮，把孩子和 TA 的记忆一起搬到这台电脑；旧电脑最迟约 1 分钟自动退养。' : '这个账号的云端还没有孩子档案。')
+          : '之前在其他电脑上养过孩子？登录旧电脑用的云端备份账号，把孩子和 TA 的记忆一起搬过来。孩子一次只住一台电脑：旧电脑最迟约 1 分钟自动退养、清理屏幕，不用手动处理。忘记密码无法找回。'),
+        loggedIn ? null : h(React.Fragment, null,
+          h('label', { className: 'dpr-start-field' }, h('span', null, '云端备份用户名'),
+            h('input', { type: 'text', placeholder: '旧电脑上注册的用户名', autoComplete: 'username', maxLength: 32, value: username, autoFocus: true, onChange: (ev) => setUsername(ev.target.value) })),
+          h('label', { className: 'dpr-start-field' }, h('span', null, '密码'),
+            h('input', { type: 'password', placeholder: '旧电脑上设的密码', autoComplete: 'current-password', maxLength: 128, value: password, onChange: (ev) => setPassword(ev.target.value), onKeyDown: (ev) => { if (ev.key === 'Enter') submitLoginRestore(); } }))),
+        loggedIn && cloudKid ? h('div', { className: 'dpr-start-cloud' },
+          h('div', null, h('b', null, '云端孩子：'), (cloudKid.meta && cloudKid.meta.kidName) || '—'),
+          h('div', null, '版本 ' + cloudKid.revision + ' · ' + (Number(cloudKid.size) > 1024 ? (Number(cloudKid.size) / 1024).toFixed(1) + ' KB' : (Number(cloudKid.size) || 0) + ' B') + (cloudKid.homeDeviceName ? ' · 住在「' + cloudKid.homeDeviceName + '」' : '') + ' · 更新于 ' + cloudFmtTime(cloudKid.updatedAt))) : null,
+        errBox, noteBox,
+        h('div', { className: 'dpr-start-row' },
+          loggedIn && !cloudKid
+            ? h('button', { type: 'button', className: 'dpr-start-btn primary', disabled: Boolean(busy), onClick: () => switchMode('adopt') }, '去领养一个新孩子')
+            : h('button', { type: 'button', className: 'dpr-start-btn primary', disabled: busyMove || Boolean(busy) || statusLoading || (!loggedIn && (!username.trim() || !password)), onClick: submitLoginRestore },
+                busy === 'login' ? '正在登录…' : busy === 'restore' ? '正在搬孩子回来…' : (loggedIn ? '从云端恢复（搬到这台）' : '登录并接回孩子')),
+          loggedIn ? null : h('button', { type: 'button', className: 'dpr-start-link', disabled: Boolean(busy), onClick: () => switchMode('adopt') }, '还没有账号？去领养新孩子')));
+
+      const inner = h('div', { className: 'dpr-start' },
+        h('div', { className: 'dpr-start-tabs', role: 'tablist', 'aria-label': '开始方式' },
+          h('button', { type: 'button', role: 'tab', 'aria-selected': mode === 'adopt' ? 'true' : 'false', className: 'dpr-start-tab' + (mode === 'adopt' ? ' is-on' : ''), disabled: Boolean(busy), onClick: () => switchMode('adopt') }, '领养新孩子'),
+          h('button', { type: 'button', role: 'tab', 'aria-selected': mode === 'move' ? 'true' : 'false', className: 'dpr-start-tab' + (mode === 'move' ? ' is-on' : ''), disabled: Boolean(busy), onClick: () => switchMode('move') }, '已有孩子搬到新家')),
+        mode === 'adopt' ? adoptPane : movePane);
+
+      if (!modal) return inner;
+      return h('div', {
+        className: 'dpr-modal',
+        onMouseDown: (ev) => { if (ev.target === ev.currentTarget && typeof props.onClose === 'function') props.onClose(); },
+      }, h('div', { className: 'dpr-modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'dpr-start-title' },
+        h('div', { className: 'dpr-modal-head' },
+          h('div', null,
+            h('div', { className: 'dpr-modal-title', id: 'dpr-start-title' }, '家里还没有小孩'),
+            h('div', { className: 'dpr-modal-sub' }, '领养一个新孩子，或把旧电脑上的孩子搬到这台电脑。')),
+          h('button', { type: 'button', className: 'dpr-modal-x', 'aria-label': '关闭', onClick: () => { if (typeof props.onClose === 'function') props.onClose(); } }, '×')),
+        inner));
+    }
+
+    function RoamSettings() {      const [data, setData] = useState(null);
       const [error, setError] = useState('');
       const [message, setMessage] = useState('');
       const [editing, setEditing] = useState(null); // neighbor rename { instanceId, draft }
@@ -536,7 +805,8 @@ window.__ModuleLoader__.load({
       const [portraitDays, setPortraitDays] = useState(7);
       const [sizeDraft, setSizeDraft] = useState(462);
       const [parentTitleDraft, setParentTitleDraft] = useState('家长');
-      const [adoptName, setAdoptName] = useState(''); // name for the kid being adopted
+      const [adoptOpen, setAdoptOpen] = useState(false);
+      const [adoptMode, setAdoptMode] = useState('adopt');
       const [cloudUser, setCloudUser] = useState('');
       const [cloudPass, setCloudPass] = useState('');
       const [cloudCode, setCloudCode] = useState('');
@@ -584,6 +854,11 @@ window.__ModuleLoader__.load({
         setPersonaInit(true);
       }, [data, personaInit]);
 
+      // Once a kid is in the house (adopted or restored elsewhere), fold the start panel away.
+      useEffect(() => {
+        if (adoptOpen && data && data.self && data.self.adopted !== false) setAdoptOpen(false);
+      }, [data, adoptOpen]);
+
       const applySkin = async (id) => {
         setBusy('skin:' + id); setError(''); setMessage('');
         try {
@@ -602,19 +877,6 @@ window.__ModuleLoader__.load({
           setMessage('形象换好了，115 个动作都换成这套啦～');
           await load();
         } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
-      };
-
-      const doAdopt = async () => {
-        setBusy('adopt'); setError(''); setMessage('');
-        try {
-          const draft = adoptName.trim();
-          const r = await api('/adopt', 'POST', draft ? { name: draft } : {});
-          if (r && r.ok) {
-            setMessage('「' + r.kidName + '」到家啦，现在就在你屏幕上。');
-            setAdoptName('');
-          } else setError('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
-        } catch (e) { setError('领养失败：' + (e.message || String(e))); }
-        finally { setBusy(''); await load(); }
       };
 
       // ---- cloud backup actions (all via the host; the password only passes through once)
@@ -1218,15 +1480,20 @@ window.__ModuleLoader__.load({
       if (data.self && data.self.adopted === false) {
         const adoptCard = h('div', { style: S.card },
           h('div', { style: S.row }, h('span', { style: S.subTitle }, '领养一个孩子')),
-          h('div', { style: S.muted }, '装好插件后家里还没有小孩。挑一个形象（十二生肖拟人，或原版大肥鱼），它会立刻出现在屏幕上：自己走动、跟邻居家的孩子串门、跟你聊悄悄话。'),
-          h('div', { style: S.row },
-            h('input', {
-              style: S.input, type: 'text', maxLength: 24, placeholder: '给孩子起个名字（留空则叫「大肥鱼」）',
-              value: adoptName, onChange: (ev) => setAdoptName(ev.target.value),
-            }),
-            h('button', { style: S.btnPrimary, disabled: busy === 'adopt', onClick: doAdopt }, busy === 'adopt' ? '正在领养…' : '🍼 领养孩子')));
+          h('div', { style: S.muted }, '这台电脑上还没有孩子。第一次养，可以领养一个新孩子并顺手注册云端备份；之前在别的电脑上养过，就登录旧账号把孩子搬过来。'),
+          adoptOpen
+            ? h(React.Fragment, null,
+                h(AdoptStart, {
+                  variant: 'inline', initialMode: adoptMode,
+                  onDone: (result) => { setAdoptOpen(false); if (result && result.message) setMessage(result.message); load(); },
+                }),
+                h('div', { style: S.actions },
+                  h('button', { type: 'button', style: S.btn, onClick: () => setAdoptOpen(false) }, '收起')))
+            : h('div', { style: S.actions },
+                h('button', { type: 'button', style: S.btnPrimary, onClick: () => { setAdoptMode('adopt'); setAdoptOpen(true); setError(''); setMessage(''); } }, '🍼 领养新孩子'),
+                h('button', { type: 'button', style: S.btn, onClick: () => { setAdoptMode('move'); setAdoptOpen(true); setError(''); setMessage(''); } }, '🏠 已有孩子搬到新家')));
         return h('div', { style: S.root },
-          h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS),
+          h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS + '\n' + ADOPT_START_CSS),
           header,
           message ? h('div', { style: S.ok }, message) : null,
           error ? h('div', { style: S.err }, error) : null,
@@ -1237,7 +1504,7 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { style: S.root },
-        h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS),
+        h('style', { key: 'dpr-adopt-css' }, ADOPT_CSS + '\n' + ADOPT_START_CSS),
         header,
         message ? h('div', { style: S.ok }, message) : null,
         error ? h('div', { style: S.err }, error) : null,
@@ -1452,6 +1719,7 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null);
       const [busy, setBusy] = useState(false);
       const [message, setMessage] = useState('');
+      const [startOpen, setStartOpen] = useState(false); // new-device start popup
       const messageTimer = useRef(null);
 
       const refresh = useCallback(async () => {
@@ -1471,6 +1739,11 @@ window.__ModuleLoader__.load({
           if (messageTimer.current) clearTimeout(messageTimer.current);
         };
       }, [refresh]);
+
+      // A kid appeared (adopted here or restored via another surface): never reopen the popup later.
+      useEffect(() => {
+        if (data && data.adopted === true) setStartOpen(false);
+      }, [data]);
 
       const away = data && Array.isArray(data.away) ? data.away : [];
       const isAway = away.length > 0;
@@ -1508,36 +1781,28 @@ window.__ModuleLoader__.load({
         if (messageTimer.current) clearTimeout(messageTimer.current);
         messageTimer.current = setTimeout(() => setMessage(''), 5000);
       };
-      const adopt = async () => {
-        if (busy) return;
-        setBusy(true);
-        try {
-          const r = await api('/adopt', 'POST', {});
-          if (r && r.ok) showMessage('「' + (r.kidName || '大肥鱼') + '」到家啦，跟 TA 打个招呼吧～');
-          else showMessage('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
-        } catch (e) {
-          showMessage('领养失败：' + (e && e.message ? e.message : e));
-        } finally {
-          setBusy(false);
-          await refresh();
-        }
-      };
-      // A fresh install has no kid on screen: adopting is the only action offered.
+      // A fresh install has no kid on screen: adopting is the only action offered, and it opens
+      // the start popup (领养新孩子 + 注册，或已有孩子搬到新家 + 登录恢复) instead of immediately adopting.
       if (data && data.adopted === false) {
         const adoptBtn = h('button', {
           type: 'button',
           className: 'dpr-adopt' + (wide ? '' : ' is-rail'),
-          title: '领养一个孩子：它会出现在屏幕上，能走动、能跟邻居家的孩子串门',
+          title: '领养一个孩子，或把旧电脑上的孩子搬到这台电脑',
           'aria-label': '领养孩子',
-          onClick: adopt,
-        }, busy ? '正在领养…' : (wide ? '🍼 领养孩子' : '🍼'));
+          onClick: () => setStartOpen(true),
+        }, wide ? '🍼 领养孩子' : '🍼');
         return h(React.Fragment, null,
-          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS),
+          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS + '\n' + ADOPT_START_CSS),
           h('div', { className: 'dpr-home-act' + (wide ? '' : ' is-rail') }, children,
             h('div', { className: 'dpr-home-row' }, adoptBtn),
             message
               ? h('div', { className: 'dpr-home-msg' }, message)
-              : wide ? h('div', { className: 'dpr-home-msg' }, '家里还没有小孩。领养一个，它会住在你屏幕上。') : null));
+              : wide ? h('div', { className: 'dpr-home-msg' }, '家里还没有小孩。点「领养孩子」：领养一个新的，或把旧电脑上的孩子搬过来。') : null),
+          startOpen ? h(AdoptStart, {
+            variant: 'modal', initialMode: 'adopt',
+            onClose: () => setStartOpen(false),
+            onDone: (result) => { setStartOpen(false); if (result && result.message) showMessage(result.message); refresh(); },
+          }) : null);
       }
       // navigator.clipboard needs a secure context and permission; fall back to a hidden
       // textarea + execCommand so the copy also works in the DSH Electron window.
