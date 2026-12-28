@@ -18,6 +18,7 @@
         autoReply: true
         workLinkEnabled: true
         updateCheckEnabled: true
+        cloudBaseUrl: https://gw.qinghuan.fun/deskid
         breakReminderMinutes: 45
         nightSleepEnabled: true
         maxChatChars: 80

@@ -18,6 +18,7 @@ import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { SKINS } from './lib/skins.js';
 import { createUpdater } from './lib/updates.js';
+import { createCloud } from './lib/cloud.js';
 import { CHARACTERS, characterPack, enabledCharacters, normalizeCharacter } from './lib/characters.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
@@ -507,6 +508,10 @@ export function apply(ctx, config) {
     log,
   });
 
+  // Cloud backup client (E2EE): starts its sync/lease timers with the plugin.
+  const cloud = createCloud({ identity, config: cfg, log });
+  identity.onSave = () => cloud.notifyChange();
+
   function onlinePeers() {
     const cutoff = Date.now() - cfg.peerTtlMs;
     return Object.values(identity.state.peers).filter((p) => p.lastSeen >= cutoff);
@@ -574,6 +579,7 @@ export function apply(ctx, config) {
       ok: true,
       version: packageVersion,
       update: updater.info(),
+      cloud: cloud.status(),
       self: {
         instanceId: identity.state.instanceId,
         deviceName: identity.state.deviceName,
@@ -1221,6 +1227,24 @@ export function apply(ctx, config) {
     let payload;
     if (method === 'GET' && path === '/display') {
       payload = displayPayload();
+    } else if (method === 'GET' && path === '/cloud/status') {
+      payload = { ok: true, ...cloud.status() };
+    } else if (method === 'POST' && path === '/cloud/register') {
+      payload = await cloud.register({ username: body.username, password: body.password, code: body.code });
+    } else if (method === 'POST' && path === '/cloud/login') {
+      payload = await cloud.login({ username: body.username, password: body.password });
+    } else if (method === 'POST' && path === '/cloud/logout') {
+      payload = await cloud.logout();
+    } else if (method === 'POST' && path === '/cloud/backup') {
+      payload = await cloud.backupNow();
+    } else if (method === 'POST' && path === '/cloud/restore') {
+      payload = await cloud.restoreFromCloud();
+    } else if (method === 'POST' && path === '/cloud/replace') {
+      payload = await cloud.replaceCloud();
+    } else if (method === 'POST' && path === '/cloud/delete') {
+      payload = await cloud.deleteCloudKid();
+    } else if (method === 'POST' && path === '/cloud/pause') {
+      payload = await cloud.setPaused(body.paused === true);
     } else if (method === 'GET' && path === '/journal') {
       payload = journalPayload();
     } else if (method === 'GET' && path === '/neighbors') {
@@ -1460,6 +1484,7 @@ export function apply(ctx, config) {
           httpPort: roamServer.getPort(),
         });
         log('info', `[dsh-desk-kid] ready: ${identity.state.instanceId}, http=${roamServer.getPort()}, pets=${localIds().join(',')}`);
+        cloud.start();
         // Update check: a few seconds after ready so it never delays the pet appearing.
         if (cfg.updateCheckEnabled !== false) {
           const rawDelay = Number(process.env.DSH_DESK_KID_UPDATE_DELAY_MS);
@@ -1498,6 +1523,7 @@ export function apply(ctx, config) {
       visitChatTimers.clear();
       for (const timer of visitPlayTimers.values()) clearTimeout(timer);
       visitPlayTimers.clear();
+      try { cloud.stop(); } catch { /* ignore */ }
       for (const entry of workStates.values()) if (entry.timer) clearTimeout(entry.timer);
       workStates.clear();
       discovery.stop();

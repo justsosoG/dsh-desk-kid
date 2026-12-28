@@ -537,6 +537,9 @@ window.__ModuleLoader__.load({
       const [sizeDraft, setSizeDraft] = useState(462);
       const [parentTitleDraft, setParentTitleDraft] = useState('家长');
       const [adoptName, setAdoptName] = useState(''); // name for the kid being adopted
+      const [cloudUser, setCloudUser] = useState('');
+      const [cloudPass, setCloudPass] = useState('');
+      const [cloudCode, setCloudCode] = useState('');
       const [skinDraft, setSkinDraft] = useState('');
       const [skinList, setSkinList] = useState([]);
       const [speciesDraft, setSpeciesDraft] = useState('whale');
@@ -612,6 +615,35 @@ window.__ModuleLoader__.load({
           } else setError('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
         } catch (e) { setError('领养失败：' + (e.message || String(e))); }
         finally { setBusy(''); await load(); }
+      };
+
+      // ---- cloud backup actions (all via the host; the password only passes through once)
+      const cloudAct = async (label, fn, okFallback) => {
+        setBusy('cloud:' + label); setError(''); setMessage('');
+        try {
+          const r = await fn();
+          if (r && r.ok) {
+            if (label === 'login' || label === 'register') setCloudPass('');
+            setMessage((r && r.message) || okFallback || '操作成功');
+          } else {
+            setError((r && r.message) || '操作失败');
+          }
+        } catch (e) {
+          setError(String((e && e.message) || e));
+        } finally {
+          setBusy(''); await load();
+        }
+      };
+      const cloudLogin = () => cloudAct('login', () => api('/cloud/login', 'POST', { username: cloudUser.trim(), password: cloudPass }), '登录成功');
+      const cloudRegister = () => cloudAct('register', () => api('/cloud/register', 'POST', { username: cloudUser.trim(), password: cloudPass, code: cloudCode.trim() }), '注册并登录成功');
+      const cloudLogout = () => cloudAct('logout', () => api('/cloud/logout', 'POST', {}), '已退出登录');
+      const cloudBackup = () => cloudAct('backup', () => api('/cloud/backup', 'POST', {}), '备份完成');
+      const cloudRestore = () => cloudAct('restore', () => api('/cloud/restore', 'POST', {}), '已从云端恢复');
+      const cloudReplace = () => cloudAct('replace', () => api('/cloud/replace', 'POST', {}), '已替换云端档案');
+      const cloudPause = () => cloudAct('pause', () => api('/cloud/pause', 'POST', { paused: !(data.cloud && data.cloud.paused) }), '已更新');
+      const cloudDelete = () => {
+        if (typeof window !== 'undefined' && window.confirm && !window.confirm('确定删除云端档案？本地孩子会保留，自动备份会暂停。')) return;
+        cloudAct('delete', () => api('/cloud/delete', 'POST', {}), '云端档案已删除');
       };
 
       const togglePolicy = async (key) => {
@@ -1123,6 +1155,60 @@ window.__ModuleLoader__.load({
             h('div', { style: S.muted }, '更新只替换插件代码，不会动孩子：名字、记忆、手账都在本机文件里。'))
         : null;
 
+      // ---- cloud backup card
+      const c = data.cloud && typeof data.cloud === 'object' ? data.cloud : null;
+      const cloudFmtTime = (ms) => (Number(ms) > 0 ? new Date(Number(ms)).toLocaleString('zh-CN', { hour12: false }) : '—');
+      const fmtSize = (n) => (Number(n) > 1024 ? (Number(n) / 1024).toFixed(1) + ' KB' : (Number(n) || 0) + ' B');
+      const cloudStateText = {
+        synced: '已自动备份', dirty: '有改动，稍后自动备份', paused: '自动备份已暂停',
+        'cloud-only': '云端有这个孩子，本机还没有', conflict: '本机与云端的孩子不是同一个',
+        elsewhere: '孩子现在住在另一台电脑上', 'moved-away': '孩子已经搬到新家，这台电脑已退养',
+        'auth-expired': '登录已过期，请重新登录', error: '同步出现问题',
+      };
+      let cloudCard = null;
+      if (c) {
+        const busyCloud = busy.indexOf('cloud:') === 0;
+        if (!c.loggedIn) {
+          cloudCard = h('div', { style: S.card },
+            h('div', { style: S.row }, h('span', { style: S.subTitle }, '云端备份'), h('span', { style: S.muted }, c.baseUrl)),
+            h('div', { style: S.muted }, '登录后孩子会自动备份到云端（端到端加密，服务器只见密文）；换电脑时登录同一账号即可把孩子接回来。忘记密码无法找回，请牢记。'),
+            h('div', { style: S.actions },
+              h('input', { style: S.input, type: 'text', placeholder: '用户名（3–32 位字母/数字/下划线）', value: cloudUser, autoComplete: 'username', maxLength: 32, onChange: (ev) => setCloudUser(ev.target.value) }),
+              h('input', { style: S.input, type: 'password', placeholder: '密码（至少 8 位）', value: cloudPass, autoComplete: 'current-password', maxLength: 128, onChange: (ev) => setCloudPass(ev.target.value) }),
+              h('input', { style: { ...S.input, width: '150px', minWidth: '110px' }, type: 'text', placeholder: '邀请码（可选）', value: cloudCode, maxLength: 64, onChange: (ev) => setCloudCode(ev.target.value) })),
+            h('div', { style: S.actions },
+              h('button', { style: S.btnPrimary, disabled: busyCloud || !cloudUser.trim() || !cloudPass, onClick: cloudLogin }, busy === 'cloud:login' ? '登录中…' : '登录'),
+              h('button', { style: S.btn, disabled: busyCloud || !cloudUser.trim() || cloudPass.length < 8, onClick: cloudRegister }, busy === 'cloud:register' ? '注册中…' : '注册并登录')),
+            h('div', { style: S.muted }, '注册时如果管理员设置了邀请码，请一并填写。'));
+        } else {
+          const k = c.cloud;
+          const showRestore = Boolean(k && (!c.local.adopted || k.kidId !== c.local.kidId || !k.home));
+          const showReplace = Boolean(c.local.adopted && k && k.kidId !== c.local.kidId);
+          const showBackup = Boolean(c.local.adopted && (!k || k.kidId === c.local.kidId));
+          let stateLine = cloudStateText[c.state] || c.state || '';
+          if (c.state === 'synced') stateLine += '（上次同步 ' + cloudFmtTime(c.lastSyncedAt) + '）';
+          if (c.state === 'elsewhere' && k) stateLine = '孩子现在住在「' + (k.homeDeviceName || '另一台电脑') + '」，要在这台电脑上用请点「搬到这台」';
+          const localName = c.local.adopted ? c.local.kidName : '';
+          cloudCard = h('div', { style: S.card },
+            h('div', { style: S.row },
+              h('span', { style: S.subTitle }, '云端备份'),
+              h('span', { style: c.state === 'synced' ? S.badgeOn : (c.state === 'error' || c.state === 'auth-expired' || c.state === 'moved-away' ? S.badgeWarn : S.badgeGo) }, stateLine),
+              h('span', { style: S.muted }, c.username + ' · ' + c.baseUrl)),
+            k ? h('div', { style: S.muted }, '云端孩子：' + ((k.meta && k.meta.kidName) || '—') + ' · 版本 ' + k.revision + ' · ' + fmtSize(k.size) + ' · 住在「' + (k.homeDeviceName || '未知设备') + '」' + (k.home ? '（就是这台）' : '') + ' · 更新于 ' + cloudFmtTime(k.updatedAt)) : h('div', { style: S.muted }, '云端还没有孩子档案：领养孩子后会自动创建并备份。'),
+            c.local.adopted ? h('div', { style: S.muted }, '本机孩子：' + localName + (k && k.kidId === c.local.kidId ? '（与云端同一个孩子）' : '')) : null,
+            c.conflict ? h('div', { style: S.warn || S.muted }, '本机孩子和云端的孩子不是同一个。请选择：恢复云端的孩子（替换本机），或用本机孩子替换云端（会删掉云端旧档案）。') : null,
+            c.lastError ? h('div', { style: S.err }, '云端：' + c.lastError) : null,
+            h('div', { style: S.actions },
+              showRestore ? h('button', { style: S.btnPrimary, disabled: busyCloud, onClick: cloudRestore }, busy === 'cloud:restore' ? '正在搬…' : (c.conflict ? '恢复云端的孩子（替换本机）' : '从云端恢复（搬到这台）')) : null,
+              showReplace ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudReplace }, busy === 'cloud:replace' ? '正在替换…' : '用本机孩子替换云端') : null,
+              showBackup ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudBackup }, busy === 'cloud:backup' ? '备份中…' : '立即备份') : null,
+              showBackup ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudPause }, c.paused ? '恢复自动备份' : '暂停自动备份') : null,
+              c.cloud ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudDelete }, busy === 'cloud:delete' ? '删除中…' : '删除云端档案') : null,
+              h('button', { style: S.btn, disabled: busyCloud, onClick: cloudLogout }, '退出登录')),
+            h('div', { style: S.muted }, '自动备份：登录即开启，内容变化后约 30 秒上传；端到端加密，忘记密码无法找回。'));
+        }
+      }
+
       const header = h('div', { style: S.header },
         h('h2', { style: S.title }, '谁家小孩'),
         h('span', { style: S.badgeGo }, '共 ' + data.total + ' 位邻居 · ' + data.onlineCount + ' 位在线'),
@@ -1146,6 +1232,7 @@ window.__ModuleLoader__.load({
           error ? h('div', { style: S.err }, error) : null,
           updateCard,
           adoptCard,
+          cloudCard,
           neighborCard);
       }
 
@@ -1155,6 +1242,7 @@ window.__ModuleLoader__.load({
         message ? h('div', { style: S.ok }, message) : null,
         error ? h('div', { style: S.err }, error) : null,
         updateCard,
+        cloudCard,
         selfCard,
         personaCard,
         switchesCard,
