@@ -172,7 +172,68 @@ const LOGIN_CSS = `
 }
 `;
 
-const CSS = BASE + DASH_CSS;
+const DASH_EXTRA = `
+/* Dashboard data views + settings sub-navigation */
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:10px 20px;flex-wrap:wrap}
+.page-head>div:first-child{min-width:0}
+.head-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.head-actions a.btn{text-decoration:none}
+.kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kpi{border:1px solid var(--line-soft);background:#fbfcfd;padding:12px 14px;min-width:0}
+.kpi .k{display:block;font-size:12px;line-height:1.5;color:var(--muted);margin-bottom:6px}
+.kpi .v{display:block;font:600 24px/1.15 var(--sans);letter-spacing:-.01em;font-variant-numeric:tabular-nums;color:#1f2f3b;white-space:nowrap}
+.kpi .vu{font:400 12.5px/1.1 var(--sans);letter-spacing:0;color:var(--muted);margin-left:4px}
+.kpi .sub{display:block;margin-top:5px;font-size:11.5px;line-height:1.5;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mix{margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft)}
+.mix-head{display:flex;justify-content:space-between;gap:6px 16px;flex-wrap:wrap;font-size:12.5px;color:#3d4f5c;margin-bottom:8px}
+.mix-head b{font-weight:600}
+.mix-bar{display:flex;height:10px;border:1px solid var(--line-soft);background:#f2f5f7;overflow:hidden}
+.mix-bar i{display:block;height:100%}
+.mix-bar .cur{background:var(--primary)}
+.mix-bar .snap{background:#9cb8ca}
+.mix-legend{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:7px;font-size:12px;color:var(--muted)}
+.mix-legend .dot{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:1px;vertical-align:middle}
+.mix-legend .dot.cur{background:var(--primary)}
+.mix-legend .dot.snap{background:#9cb8ca}
+.charts{display:grid;grid-template-columns:1fr 1fr;gap:20px 28px}
+.chart{min-width:0}
+.chart-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.chart-head strong{font-size:13px;font-weight:600;color:#2f4050}
+.chart-head span{font-size:12px;color:var(--muted)}
+.chart-cols{display:flex;gap:8px;align-items:flex-end}
+.chart-col{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:4px}
+.chart-col .cv{font-size:11.5px;font-weight:600;line-height:1.2;color:#3d4f5c}
+.chart-col .ct{height:84px;width:100%;display:flex;align-items:flex-end;justify-content:center;border-bottom:1px solid var(--line)}
+.chart-col .ct i{display:block;width:100%;max-width:26px;background:var(--primary);border-radius:1px 1px 0 0}
+.chart-col .ct i.zero{background:#d3dde5}
+.chart-col .cl{font-size:11px;line-height:1.3;color:var(--muted);white-space:nowrap}
+.table-wrap{overflow-x:auto;max-width:100%}
+table.grid{min-width:0;font-size:12.5px}
+table.grid.wide{min-width:860px}
+table.grid.mid{min-width:620px}
+table.grid th{white-space:nowrap}
+table.grid td{white-space:nowrap}
+.wrap-text{display:block;min-width:160px;max-width:360px;white-space:normal;overflow-wrap:anywhere;line-height:1.5}
+.mono{font-family:var(--mono);font-size:11.5px;letter-spacing:.01em}
+.settings-nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.settings-nav a{display:inline-flex;align-items:center;height:32px;padding:0 14px;border:1px solid var(--line);border-radius:2px;background:#fff;font-size:12.5px;color:#3d4f5c;text-decoration:none}
+.settings-nav a:hover{border-color:var(--primary);color:var(--primary);background:#f8fafb}
+.settings-nav a:focus-visible{outline:2px solid #5fa8d3;outline-offset:2px}
+@media(max-width:960px){
+  .kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .charts{grid-template-columns:1fr}
+}
+@media(max-width:640px){
+  .kpi .v{font-size:22px}
+  .kpi .sub{white-space:normal}
+  .chart-cols{gap:4px}
+  .chart-col .cv{font-size:11px}
+  .chart-col .cl{font-size:10px}
+  .page-head h1{font-size:18px}
+}
+`;
+
+const CSS = BASE + DASH_CSS + DASH_EXTRA;
 const LOGIN_CSS_ALL = BASE + LOGIN_CSS;
 
 export function loginPage(basePath: string, error = ''): string {
@@ -202,100 +263,296 @@ export function loginPage(basePath: string, error = ''): string {
 </body></html>`;
 }
 
+export interface TrendPoint { key: string; label: string; accounts: number; snapshots: number; }
+export interface RecentAccountRow { username: string; created_at: number; hasKid: boolean; kidName: string; kidBytes: number; revision: number; lastSeenAt: number; }
+export interface KidRow { kidId: string; username: string; kidName: string; revision: number; currentBytes: number; snapshotCount: number; snapshotBytes: number; homeDeviceName: string; storage: string; createdAt: number; updatedAt: number; }
+export interface RecentSnapshotRow { username: string; kidName: string; revision: number; kind: string; bytes: number; createdAt: number; }
+export interface AuditRow { adminUsername: string; action: string; detail: string; ip: string; at: number; }
+
 export interface DashboardData {
+  basePath: string; adminUsername: string; generatedAt: number;
+  stats: {
+    accounts: number; kids: number; currentBytes: number; snapshotBytes: number; totalBytes: number;
+    snapshotCount: number; activeSessions: number; newAccounts7d: number; newKids7d: number;
+  };
+  trend: TrendPoint[];
+  recentAccounts: RecentAccountRow[];
+  kidRows: KidRow[];
+  recentSnapshots: RecentSnapshotRow[];
+  audit: AuditRow[];
+  storage: { db: string; driver: string; cosConfigured: boolean; bucket: string; prefix: string };
+}
+
+export interface SettingsData {
   basePath: string; adminUsername: string;
-  stats: { accounts: number; kids: number; currentBytes: number; snapshotBytes: number; recent: Array<{ username: string; created_at: number; hasKid: number; kidName: string }> };
   cos: { region: string; bucket: string; secretId: string; secretKeySet: boolean; secretKeyTail: string; prefix: string; configured: boolean };
   registration: { open: boolean; code: string };
-  health: { db: string; storage: string };
   notice?: string; error?: string; cosTest?: string;
 }
 
-/** "0.0 KB" / "1.23 MB" split so the unit can sit smaller beside the number. */
-function kbParts(n: number): [string, string] {
-  const bytes = Number(n) || 0;
-  return bytes > 1048576 ? [(bytes / 1048576).toFixed(2), 'MB'] : [(bytes / 1024).toFixed(1), 'KB'];
+const TZ = 'Asia/Shanghai';
+
+/** yyyy/mm/dd hh:mm in Beijing time — the admin's wall clock, whatever the server TZ is. */
+function fmtStamp(ms: number): string {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  try {
+    return new Intl.DateTimeFormat('zh-CN', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(n));
+  } catch { return new Date(n).toLocaleString('zh-CN', { hour12: false }); }
 }
 
-export function dashboardPage(d: DashboardData): string {
-  const time = (ms: number) => ms ? new Date(ms).toLocaleString('zh-CN', { hour12: false }) : '—';
-  const noticeText: Record<string, string> = {
-    'cos-saved': 'COS 配置已保存，即时生效。',
-    'cos-invalid': 'COS 配置不完整：Region、Bucket、SecretId 都需填写。',
-    'registration-saved': '注册设置已保存。',
-    'logged-out': '已退出登录。',
-    'password-changed': '管理员密码已修改，请重新登录。',
-  };
-  // Only known notice codes are displayed; anything else in ?notice= is ignored.
-  const notice = d.notice ? (noticeText[d.notice] || '') : '';
-  const [curNum, curUnit] = kbParts(d.stats.currentBytes);
-  const [snapNum, snapUnit] = kbParts(d.stats.snapshotBytes);
-  const cosOk = d.cosTest === 'OK';
-  const recent = d.stats.recent;
-  const recentBlock = recent.length
-    ? `<div class="subhead">最近注册</div>
-      <div class="table-wrap">
-        <table class="grid">
-          <thead><tr><th>用户名</th><th>孩子</th><th>注册时间</th></tr></thead>
-          <tbody>${recent.map((r) => `<tr><td>${esc(r.username)}</td><td>${r.hasKid ? esc(r.kidName || '—') : '<span class="muted">还没有孩子</span>'}</td><td>${esc(time(r.created_at))}</td></tr>`).join('')}</tbody>
-        </table>
-      </div>`
-    : `<div class="subhead">最近注册</div>
-      <div class="empty">尚无账号注册。</div>`;
+/** Split bytes into [number, unit]; keeps the unit small next to KPI numbers. */
+function bytesParts(n: number): [string, string] {
+  const b = Math.max(0, Number(n) || 0);
+  if (b >= 1073741824) return [(b / 1073741824).toFixed(2), 'GB'];
+  if (b >= 1048576) return [(b / 1048576).toFixed(2), 'MB'];
+  return [(b / 1024).toFixed(1), 'KB'];
+}
+function bytesHtml(n: number): string { const [v, u] = bytesParts(n); return `${esc(v)}<span class="vu">${esc(u)}</span>`; }
+function bytesText(n: number): string { const [v, u] = bytesParts(n); return `${v} ${u}`; }
 
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>谁家小孩 · 云端管理后台</title><style>${CSS}</style></head><body>
-<div class="layout" id="top">
-  <aside class="side">
+const NOTICE_TEXT: Record<string, string> = {
+  'cos-saved': 'COS 配置已保存，即时生效。',
+  'cos-invalid': 'COS 配置不完整：Region、Bucket、SecretId 都需填写。',
+  'registration-saved': '注册设置已保存。',
+  'logged-out': '已退出登录。',
+  'password-changed': '管理员密码已修改，请重新登录。',
+};
+
+const SNAPSHOT_KIND_LABEL: Record<string, string> = {
+  periodic: '自动', manual: '手动', daily: '每日', 'pre-claim': '换机前',
+};
+
+const AUDIT_ACTION_LABEL: Record<string, string> = {
+  'admin.login': '登录管理后台',
+  'admin.login.fail': '管理员登录失败',
+  'admin.cos.save': '保存 COS 配置',
+  'admin.cos.test': '测试 COS 连接',
+  'admin.registration.save': '保存注册设置',
+  'admin.password.change': '修改管理员密码',
+};
+
+function sideNav(basePath: string, active: 'data' | 'settings'): string {
+  const on = (k: 'data' | 'settings') => (active === k ? ' class="on"' : '');
+  return `<aside class="side">
     <div class="brand">
       <div class="brand-mark" aria-hidden="true">谁</div>
       <div class="brand-text"><strong>谁家小孩</strong><span>云端备份管理后台</span></div>
     </div>
     <nav class="nav" aria-label="后台导航">
       <div class="nav-title">管理菜单</div>
-      <a class="on" href="#overview">概览</a>
-      <a href="#cos">对象存储</a>
-      <a href="#reg">注册设置</a>
-      <a href="#pwd">管理员密码</a>
+      <a${on('data')} href="${esc(basePath)}/admin">数据总览</a>
+      <a${on('settings')} href="${esc(basePath)}/admin/settings">设置</a>
     </nav>
     <div class="side-foot">谁家小孩（dsh-desk-kid）<br>云端备份服务</div>
-  </aside>
+  </aside>`;
+}
+
+function topbar(basePath: string, adminUsername: string, crumb: string): string {
+  return `<div class="topbar">
+      <div class="crumb">控制台<i>/</i><b>${esc(crumb)}</b></div>
+      <div class="account">
+        <span>登录为 ${esc(adminUsername)} · 仅管理员可见</span>
+        <form method="post" action="${esc(basePath)}/admin/logout"><button class="linkbtn" type="submit">退出登录</button></form>
+      </div>
+    </div>`;
+}
+
+function footLine(): string {
+  return `<div class="foot">谁家小孩（dsh-desk-kid）云端备份服务 · 孩子数据端到端加密，服务器只见密文。</div>`;
+}
+
+/** Bordered grid table used by the data page. Cells are already-escaped HTML. */
+function gridTable(headers: string[], rows: string[][], empty: string, className = ''): string {
+  if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
+  return `<div class="table-wrap"><table class="grid${className ? ' ' + className : ''}"><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+export function dashboardPage(d: DashboardData): string {
+  const s = d.stats;
+  const accounts = Math.max(0, Number(s.accounts) || 0);
+  const kids = Math.max(0, Number(s.kids) || 0);
+  const currentBytes = Math.max(0, Number(s.currentBytes) || 0);
+  const snapshotBytes = Math.max(0, Number(s.snapshotBytes) || 0);
+  const totalBytes = Math.max(0, Number(s.totalBytes) || 0) || (currentBytes + snapshotBytes);
+  const snapshotCount = Math.max(0, Number(s.snapshotCount) || 0);
+  const trend = Array.isArray(d.trend) ? d.trend : [];
+  const snapshots7d = trend.reduce((sum, p) => sum + Math.max(0, Number(p.snapshots) || 0), 0);
+  const newKids7d = Math.max(0, Number(s.newKids7d) || 0);
+  const newAccounts7d = Math.max(0, Number(s.newAccounts7d) || 0);
+
+  const kpi = (label: string, valueHtml: string, sub: string) => `<div class="kpi"><span class="k">${esc(label)}</span><span class="v">${valueHtml}</span><span class="sub">${esc(sub)}</span></div>`;
+  const avgText = kids > 0 ? '平均 ' + bytesText(currentBytes / kids) + ' / 孩子' : '尚无孩子档案';
+  const kpiGrid = `<div class="kpi-grid">
+        ${kpi('账号总数', esc(accounts), `其中 ${Math.min(kids, accounts)} 个已领养孩子`)}
+        ${kpi('孩子档案', esc(kids), `近 7 天新增 ${newKids7d}`)}
+        ${kpi('当前数据', bytesHtml(currentBytes), avgText)}
+        ${kpi('快照占用', bytesHtml(snapshotBytes), `${snapshotCount} 个快照版本`)}
+        ${kpi('总占用', bytesHtml(totalBytes), '当前数据 + 快照')}
+        ${kpi('快照数量', esc(snapshotCount), `近 7 天新增 ${snapshots7d}`)}
+        ${kpi('有效会话', esc(Math.max(0, Number(s.activeSessions) || 0)), '未过期的登录会话')}
+        ${kpi('近 7 天新增账号', esc(newAccounts7d), `近 7 天新增孩子 ${newKids7d}`)}
+      </div>`;
+
+  const dbOk = d.storage.db === 'ok';
+  const storageBad = d.storage.driver === 'unconfigured';
+  const cosConfigured = Boolean(d.storage.cosConfigured);
+  const bucketText = d.storage.bucket ? (d.storage.prefix ? `${d.storage.bucket}/${d.storage.prefix}` : d.storage.bucket) : '';
+  const svcBlock = `<div class="svc">
+        <span>服务状态：</span>
+        <span>数据库 <b${dbOk ? '' : ' class="bad"'}>${esc(d.storage.db)}</b></span>
+        <span>存储 <b${storageBad ? ' class="bad"' : ''}>${esc(d.storage.driver)}</b></span>
+        <span>COS <b${cosConfigured ? '' : ' class="bad"'}>${cosConfigured ? '已配置' : '未配置'}</b>${cosConfigured && bucketText ? ` · <span class="mono">${esc(bucketText)}</span>` : ''}</span>
+      </div>`;
+
+  const curPct = totalBytes > 0 ? Math.round((currentBytes / totalBytes) * 100) : 0;
+  const snapPct = totalBytes > 0 ? 100 - curPct : 0;
+  const mixBlock = `<div class="mix">
+        <div class="mix-head"><b>存储构成</b><span>${totalBytes > 0 ? `当前数据 ${curPct}% · 快照占用 ${snapPct}%` : '暂无存储用量'}</span></div>
+        <div class="mix-bar" aria-hidden="true"><i class="cur" style="width:${curPct}%"></i><i class="snap" style="width:${snapPct}%"></i></div>
+        <div class="mix-legend">
+          <span><i class="dot cur"></i>当前数据 ${esc(bytesText(currentBytes))}</span>
+          <span><i class="dot snap"></i>快照占用 ${esc(bytesText(snapshotBytes))}</span>
+        </div>
+      </div>`;
+
+  const chartBlock = (title: string, get: (p: TrendPoint) => number): string => {
+    const vals = trend.map((p) => Math.max(0, Number(get(p)) || 0));
+    const total = vals.reduce((a, b) => a + b, 0);
+    const max = Math.max(1, ...vals);
+    const body = trend.length
+      ? `<div class="chart-cols">${trend.map((p, i) => {
+        const v = vals[i];
+        const h = v > 0 ? Math.max(4, Math.round((v / max) * 78)) : 2;
+        return `<div class="chart-col"><span class="cv">${esc(v)}</span><div class="ct"><i${v ? '' : ' class="zero"'} style="height:${h}px"></i></div><span class="cl">${esc(p.label)}</span></div>`;
+      }).join('')}</div>`
+      : `<div class="empty">暂无趋势数据。</div>`;
+    return `<div class="chart"><div class="chart-head"><strong>${esc(title)}</strong><span>共 ${esc(total)} 个</span></div>${body}</div>`;
+  };
+  const trendBlock = `<div class="charts">${chartBlock('新增账号', (p) => p.accounts)}${chartBlock('新增快照版本', (p) => p.snapshots)}</div>`;
+
+  const kidTable = gridTable(
+    ['账号', '孩子', '版本', '当前大小', '快照', '所在设备', '存储', '最近备份'],
+    (d.kidRows || []).map((r) => [
+      esc(r.username), esc(r.kidName), esc(r.revision), esc(bytesText(r.currentBytes)),
+      `${esc(r.snapshotCount)} 个 · ${esc(bytesText(r.snapshotBytes))}`,
+      esc(r.homeDeviceName || '—'), esc(r.storage), esc(fmtStamp(r.updatedAt)),
+    ]),
+    '还没有孩子档案。', 'wide',
+  );
+
+  const recentAccountTable = gridTable(
+    ['账号', '孩子', '当前数据', '最近活动', '注册时间'],
+    (d.recentAccounts || []).map((r) => [
+      esc(r.username),
+      r.hasKid ? esc(r.kidName || '—') : '<span class="muted">还没有孩子</span>',
+      r.hasKid ? esc(bytesText(r.kidBytes)) : '—',
+      esc(fmtStamp(r.lastSeenAt)),
+      esc(fmtStamp(r.created_at)),
+    ]),
+    '尚无账号注册。', 'mid',
+  );
+
+  const snapshotTable = gridTable(
+    ['孩子', '账号', '版本', '类型', '大小', '时间'],
+    (d.recentSnapshots || []).map((r) => [
+      esc(r.kidName), esc(r.username), esc(r.revision),
+      esc(SNAPSHOT_KIND_LABEL[r.kind] || r.kind || '—'),
+      esc(bytesText(r.bytes)), esc(fmtStamp(r.createdAt)),
+    ]),
+    '还没有快照版本。', 'mid',
+  );
+
+  const auditTable = gridTable(
+    ['时间', '管理员', '操作', '详情', 'IP'],
+    (d.audit || []).map((r) => [
+      esc(fmtStamp(r.at)),
+      esc(r.adminUsername || '—'),
+      esc(AUDIT_ACTION_LABEL[r.action] || r.action || '—'),
+      `<span class="wrap-text">${esc(r.detail || '—')}</span>`,
+      `<span class="mono">${esc(r.ip || '—')}</span>`,
+    ]),
+    '暂无管理操作记录。', 'wide',
+  );
+
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>谁家小孩 · 云端管理后台</title><style>${CSS}</style></head><body>
+<div class="layout" id="top">
+  ${sideNav(d.basePath, 'data')}
 
   <div class="main">
-    <div class="topbar">
-      <div class="crumb">控制台<i>/</i><b>管理后台</b></div>
-      <div class="account">
-        <span>登录为 ${esc(d.adminUsername)} · 仅管理员可见</span>
-        <form method="post" action="${esc(d.basePath)}/admin/logout"><button class="linkbtn" type="submit">退出登录</button></form>
-      </div>
-    </div>
+    ${topbar(d.basePath, d.adminUsername, '数据总览')}
 
     <div class="content">
       <div class="page-head">
-        <h1>管理后台</h1>
-        <p>谁家小孩 · 云端备份服务</p>
+        <div><h1>数据总览</h1><p>谁家小孩 · 云端备份服务 · 统计时间 ${esc(fmtStamp(d.generatedAt))}（北京时间）</p></div>
+        <div class="head-actions"><a class="btn" href="${esc(d.basePath)}/admin">刷新数据</a></div>
+      </div>
+
+      <section class="panel" id="overview" aria-label="概览">
+        <div class="panel-head"><h2>概览</h2><span class="panel-note">数据每次打开页面实时从数据库统计</span></div>
+        <div class="panel-body">
+          ${kpiGrid}
+          ${svcBlock}
+          ${mixBlock}
+        </div>
+      </section>
+
+      <section class="panel" id="trend" aria-label="近 7 天增长">
+        <div class="panel-head"><h2>近 7 天增长</h2><span class="panel-note">按北京时间自然日统计 · 新增账号与新增快照版本</span></div>
+        <div class="panel-body">${trendBlock}</div>
+      </section>
+
+      <section class="panel" id="kids" aria-label="孩子档案">
+        <div class="panel-head"><h2>孩子档案</h2><span class="panel-note">按最近备份时间排序 · 最多显示 20 个</span></div>
+        <div class="panel-body">${kidTable}</div>
+      </section>
+
+      <section class="panel" id="accounts" aria-label="最近注册">
+        <div class="panel-head"><h2>最近注册</h2><span class="panel-note">最新 10 个账号 · 时间为北京时间</span></div>
+        <div class="panel-body">${recentAccountTable}</div>
+      </section>
+
+      <section class="panel" id="snapshots" aria-label="最近快照">
+        <div class="panel-head"><h2>最近快照</h2><span class="panel-note">最新 10 个快照版本</span></div>
+        <div class="panel-body">${snapshotTable}</div>
+      </section>
+
+      <section class="panel" id="audit" aria-label="管理操作记录">
+        <div class="panel-head"><h2>管理操作记录</h2><span class="panel-note">最近 10 条管理员操作 · IP 为网关转发后的来源</span></div>
+        <div class="panel-body">${auditTable}</div>
+      </section>
+
+      ${footLine()}
+    </div>
+  </div>
+</div>
+</body></html>`;
+}
+
+export function settingsPage(d: SettingsData): string {
+  const notice = d.notice ? (NOTICE_TEXT[d.notice] || '') : '';
+  const cosOk = d.cosTest === 'OK';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>谁家小孩 · 云端管理后台 · 设置</title><style>${CSS}</style></head><body>
+<div class="layout" id="top">
+  ${sideNav(d.basePath, 'settings')}
+
+  <div class="main">
+    ${topbar(d.basePath, d.adminUsername, '设置')}
+
+    <div class="content">
+      <div class="page-head">
+        <div><h1>设置</h1><p>对象存储、注册设置与管理员密码</p></div>
+        <div class="head-actions"><a class="btn" href="${esc(d.basePath)}/admin">返回数据总览</a></div>
       </div>
 
       ${notice ? `<div class="msg ok" role="status">${esc(notice)}</div>` : ''}
       ${d.error ? `<div class="msg err" role="alert">${esc(d.error)}</div>` : ''}
 
-      <section class="panel" id="overview">
-        <div class="panel-head"><h2>概览</h2></div>
-        <div class="panel-body">
-          <div class="stats">
-            <div class="stat"><span class="k">账号</span><span class="v">${esc(d.stats.accounts)}</span></div>
-            <div class="stat"><span class="k">孩子（云档案）</span><span class="v">${esc(d.stats.kids)}</span></div>
-            <div class="stat"><span class="k">当前数据</span><span class="v">${esc(curNum)}<span class="vu">${esc(curUnit)}</span></span></div>
-            <div class="stat"><span class="k">快照占用</span><span class="v">${esc(snapNum)}<span class="vu">${esc(snapUnit)}</span></span></div>
-          </div>
-          <div class="svc">
-            <span>服务状态：</span>
-            <span>数据库 <b${d.health.db === 'ok' ? '' : ' class="bad"'}>${esc(d.health.db)}</b></span>
-            <span>存储 <b${d.health.storage === 'unconfigured' ? ' class="bad"' : ''}>${esc(d.health.storage)}</b></span>
-            <span>COS <b${d.cos.configured ? '' : ' class="bad"'}>${d.cos.configured ? '已配置' : '未配置'}</b></span>
-          </div>
-          ${recentBlock}
-        </div>
-      </section>
+      <nav class="settings-nav" aria-label="设置项目">
+        <a href="#cos">对象存储</a>
+        <a href="#reg">注册设置</a>
+        <a href="#pwd">管理员密码</a>
+      </nav>
 
       <section class="panel" id="cos">
         <div class="panel-head">
@@ -356,22 +613,9 @@ export function dashboardPage(d: DashboardData): string {
         </div>
       </section>
 
-      <div class="foot">谁家小孩（dsh-desk-kid）云端备份服务 · 孩子数据端到端加密，服务器只见密文。</div>
+      ${footLine()}
     </div>
   </div>
 </div>
-<script>
-(function () {
-  var links = Array.prototype.slice.call(document.querySelectorAll('.nav a[href^="#"]'));
-  function mark(id) {
-    links.forEach(function (a) { a.classList.toggle('on', a.getAttribute('href') === '#' + id); });
-  }
-  links.forEach(function (a) {
-    a.addEventListener('click', function () { mark(a.getAttribute('href').slice(1)); });
-  });
-  window.addEventListener('hashchange', function () { mark(location.hash.slice(1) || 'overview'); });
-  if (location.hash) mark(location.hash.slice(1));
-})();
-</script>
 </body></html>`;
 }
