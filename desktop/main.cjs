@@ -244,6 +244,14 @@ function applyState(state) {
     if (entry.win.webContents.isLoading()) return; // did-finish-load sends initial state
     if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, manifest: ACTIONS, petSize });
   });
+  // Pre-departure ritual: bring the leaving kid to the center of the screen so the
+  // goodbye is clearly seen before it vanishes.
+  const dep = state.departing;
+  for (const e of windows.values()) if (!dep || e.petId !== dep.petId) e.departured = false;
+  if (dep && dep.petId) {
+    const entry = windows.get(dep.petId);
+    if (entry && !entry.departured) { entry.departured = true; walkToCenter(entry); }
+  }
 }
 
 async function pollHost() {
@@ -558,10 +566,44 @@ function wanderTick() {
   const now = Date.now();
   for (const entry of windows.values()) {
     if (entry.walk || entry.dragging || entry.win.isDestroyed()) continue;
+    if (latestState && latestState.departing) continue; // hold position during the goodbye
     if (now < (entry.nextWalkAt || 0)) continue;
     if (!canWalkNow(entry)) { entry.nextWalkAt = now + 5000; continue; }
     startWalk(entry);
   }
+}
+
+/** Walk the leaving kid to the center of its display and hold, so the bye is visible. */
+function walkToCenter(entry) {
+  if (!entry || entry.win.isDestroyed()) return;
+  stopWalk(entry, false);
+  let x; let y;
+  try { [x, y] = entry.win.getPosition(); } catch { return; }
+  const display = screen.getDisplayNearestPoint({ x: Math.round(x + entry.width / 2), y: Math.round(y + entry.height / 2) });
+  const area = display.workArea;
+  const tx = Math.round(area.x + (area.width - entry.width) / 2);
+  const ty = Math.round(area.y + (area.height - entry.height) / 2);
+  const dx = tx - x;
+  const dy = ty - y;
+  if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+  const total = Math.hypot(dx, dy) || 1;
+  const duration = Math.max(500, Math.min(1600, (total / 360) * 1000)); // ~360 px/s, quicker than a stroll
+  const walk = { fromX: x, fromY: y, targetX: tx, targetY: ty, dir: dx >= 0 ? 1 : -1, startedAt: Date.now(), duration, x, y, timer: null };
+  const tick = () => {
+    if (entry.walk !== walk || entry.win.isDestroyed()) return;
+    const t = Math.min(1, (Date.now() - walk.startedAt) / walk.duration);
+    const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+    walk.x = Math.round(walk.fromX + dx * eased);
+    walk.y = Math.round(walk.fromY + dy * eased);
+    try { entry.win.setPosition(walk.x, walk.y); } catch { /* ignore */ }
+  };
+  entry.walk = walk;
+  notifyWalk(entry, true, walk.dir); // walk animation while heading to center
+  walk.timer = setInterval(tick, 16);
+  walk.timer.unref?.();
+  tick();
+  setTimeout(() => { if (entry.walk === walk) { clearInterval(walk.timer); entry.walk = null; notifyWalk(entry, false, walk.dir); positions[entry.petId] = { x: walk.x, y: walk.y }; savePositions(); } }, duration + 120).unref?.();
+  log(`departure walk pet=${entry.petId} -> center ${tx},${ty} (${Math.round(duration)}ms)`);
 }
 
 function cursorTick() {

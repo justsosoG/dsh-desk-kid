@@ -345,6 +345,33 @@ window.__ModuleLoader__.load({
         };
       }, [data?.desktopActive]);
 
+      // Departure ritual (web fallback): glide the leaving kid to viewport center.
+      useEffect(() => {
+        const dep = data && data.departing;
+        if (!dep || !dep.petId || data.desktopActive) return undefined;
+        const petId = dep.petId;
+        const dims = overlayDims(data.petSize);
+        const width = window.innerWidth || 1440;
+        const height = window.innerHeight || 900;
+        const from = positionsRef.current[petId] || { x: 4, y: 4 };
+        const tx = Math.max(4, Math.round((width - dims.boxW) / 2));
+        const ty = Math.max(4, Math.round((height - dims.boxH) / 2));
+        const dist = Math.hypot(tx - from.x, ty - from.y);
+        const duration = Math.max(500, Math.min(1600, dist / 0.36));
+        const startAt = performance.now();
+        let raf = 0;
+        const step = (now) => {
+          if (dragRef.current?.petId === petId) return;
+          const t = Math.min(1, (now - startAt) / duration);
+          const eased = 0.5 - 0.5 * Math.cos(Math.PI * t);
+          const pos = { x: Math.round(from.x + (tx - from.x) * eased), y: Math.round(from.y + (ty - from.y) * eased) };
+          setPositions((prev) => { const next = { ...prev, [petId]: pos }; positionsRef.current = next; return next; });
+          if (t < 1) raf = requestAnimationFrame(step);
+        };
+        raf = requestAnimationFrame(step);
+        return () => { if (raf) cancelAnimationFrame(raf); };
+      }, [data?.departing?.petId, data?.desktopActive]);
+
       const startDrag = (petId) => (ev) => {
         if (ev.button !== undefined && ev.button !== 0) return;
         ev.preventDefault();
@@ -411,7 +438,7 @@ window.__ModuleLoader__.load({
         const isDragging = dragging === p.id;
         let anim = ANIM.idle;
         if (isDragging) anim = ANIM.drag;
-        else if (clickedPet === p.id || (bubble && (bubble.kind === 'greet' || bubble.kind === 'note'))) anim = ANIM.wave;
+        else if (clickedPet === p.id || (bubble && (bubble.kind === 'greet' || bubble.kind === 'note' || bubble.kind === 'farewell'))) anim = ANIM.wave;
         else if (bubble && bubble.kind === 'reply') anim = ANIM.happy;
         else if (walkingPet === p.id) anim = ANIM.walk;
         const labelStyle = { fontSize: '12px', fontWeight: 600, color: '#fff', background: 'rgba(20,34,46,.78)', padding: '2px 9px', borderRadius: '999px', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', pointerEvents: 'none', marginTop: '-4px' };

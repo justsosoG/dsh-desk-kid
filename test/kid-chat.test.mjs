@@ -88,3 +88,33 @@ test('portrait prompt is written around the parent title, never 主人', async (
   assert.match(seen[0].messages[0].content[0].text, /我和妈妈最近的悄悄话/);
   assert.match(seen[0].messages[0].content[0].text, /今天累不累/);
 });
+
+test('farewellLine names the destination and is remembered', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-farewell-'));
+  try {
+    const store = new IdentityStore(join(home, 'state.json'));
+    store.state.localPets[0].name = '大肥鱼';
+    store.setParentTitle('妈妈');
+    const seen = [];
+    const services = {
+      llm: { async *stream(o) { seen.push(o); yield { type: 'text-delta', index: 0, text: '妈妈我去邻居家玩啦，很快回来～' }; yield { type: 'finish', reason: { kind: 'stop' } }; } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'a6', model: 'm' }) },
+    };
+    const chat = createChat({ identity: store, config: normalizeConfig({ chatEnabled: true }), ctx: { get: (k) => services[k] }, persona: () => ({ parentTitle: store.state.parentTitle }) });
+    const line = await chat.farewellLine('pet-roam-test');
+    assert.ok(line.includes('pet-roam-test'), 'farewell mentions the destination');
+    assert.equal(store.state.kidMemory.some((m) => m.role === 'kid' && m.text.includes('pet-roam-test')), true, 'farewell stored in memory');
+    // Model got a parent-scene prompt that names the target.
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].system, /你称呼用户为「妈妈」/);
+    assert.match(seen[0].messages[0].content[0].text, /pet-roam-test/);
+
+    // No model → template still names the destination.
+    const store2 = new IdentityStore(join(home, 'f2.json'));
+    const chat2 = createChat({ identity: store2, config: normalizeConfig({}), ctx: { get: () => undefined } });
+    const line2 = await chat2.farewellLine('小美家');
+    assert.ok(line2.includes('小美家'), 'template fallback names destination');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

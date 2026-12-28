@@ -392,3 +392,21 @@ test('parent title setting + half-width chat button + kid memory are wired', () 
   assert.match(identity, /setParentTitle\(title\)/);
   assert.match(identity, /addKidMemory\(role, text\)/);
 });
+
+test('departure ritual: walk to center + say bye before leaving', () => {
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
+  const chat = readFileSync(new URL('../lib/chat.js', import.meta.url), 'utf8');
+  assert.match(chat, /async function farewellLine/);
+  assert.match(chat, /farewellLine,/);
+  assert.match(index, /chat\.farewellLine\(/);
+  assert.match(index, /kind: 'farewell'/);
+  assert.match(index, /departing = \{ petId: leavingId/);
+  assert.match(index, /departing: departing && Date\.now\(\) < departing\.until/);
+  assert.match(main, /function walkToCenter/);
+  assert.match(main, /state\.departing/);
+  assert.match(main, /latestState\.departing\) continue/);
+  assert.match(client, /data\.departing/);
+  assert.match(client, /bubble\.kind === 'farewell'/);
+});

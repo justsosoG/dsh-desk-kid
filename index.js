@@ -221,6 +221,8 @@ export function apply(ctx, config) {
   let autoTickBusy = false;
   let autoRoamTimer = null;
   const visitChatTimers = new Map(); // migrationId -> timer, so a visit only auto-chats once
+  // Set while the kid is doing its pre-departure ritual (walk to center + say bye).
+  let departing = null; // { petId, targetName, until }
   const workStates = new Map(); // sessionId -> { state, at, seq, expiresAt, timer }
   let workSeq = 0;
 
@@ -630,6 +632,8 @@ export function apply(ctx, config) {
         petIds: v.petIds || [],
         autoReturnAt: v.autoReturnAt || 0,
       })),
+      // Pre-departure ritual: helper/overlay walk the kid to screen center + show bye bubble.
+      departing: departing && Date.now() < departing.until ? { petId: departing.petId, targetName: departing.targetName } : null,
     };
   }
 
@@ -764,6 +768,17 @@ export function apply(ctx, config) {
     const bundle = await transfer.snapshot(ids);
     const address = peer.lastAddress || peer.addresses?.[0];
     if (!address) return { ok: false, reason: 'no-address' };
+    // Departure ritual: the kid walks to the center of the screen and says bye to
+    // the parent (naming where it is going) before it actually leaves. Best-effort:
+    // any failure here still proceeds to the visit.
+    const farewellName = peer.alias || peer.deviceName;
+    const leavingId = ids[0];
+    try {
+      const bye = await chat.farewellLine(farewellName);
+      departing = { petId: leavingId, targetName: farewellName, until: Date.now() + 2800 };
+      identity.pushBubble({ petId: leavingId, kind: 'farewell', text: bye, durationMs: 2600 });
+      await new Promise((resolve) => setTimeout(resolve, 2300));
+    } catch { /* ritual is cosmetic; still attempt the visit */ }
     const key = identity.peerKey(peerInstanceId);
     const offer = discovery.signedBase({
       t: 'offer',
@@ -778,6 +793,8 @@ export function apply(ctx, config) {
     });
     const offerBody = await offerRes.json();
     if (offerBody?.accepted !== true) {
+      departing = null;
+      identity.pushBubble({ petId: leavingId, kind: 'greet', text: offerBody?.reason === 'host-away' ? '咦，TA 家的孩子不在家，那我不去啦～' : '哎呀，这次去不成了…', durationMs: 4000 });
       if (offerBody?.reason === 'host-away') identity.addReturnNote(peer.alias || peer.deviceName, '到了才发现 TA 家的孩子不在家');
       return { ok: false, reason: offerBody?.reason || 'rejected' };
     }
@@ -793,11 +810,14 @@ export function apply(ctx, config) {
     });
     const result = await transferRes.json();
     if (result?.ok !== true) {
+      departing = null;
+      identity.pushBubble({ petId: leavingId, kind: 'greet', text: result?.reason === 'host-away' ? '到了才发现 TA 家的孩子不在家，我回来啦～' : '哎呀，去不成了，我留下吧…', durationMs: 4000 });
       if (result?.reason === 'host-away') identity.addReturnNote(peer.alias || peer.deviceName, '到了才发现 TA 家的孩子不在家');
       return { ok: false, reason: result?.reason || 'transfer-failed' };
     }
     const peerName = peer.alias || peer.deviceName;
     const auto = options?.auto === true;
+    departing = null; // The kid is leaving now; the helper will drop its window.
     identity.state.outgoingVisits[bundle.migrationId] = {
       peerInstanceId,
       peerName,
