@@ -279,6 +279,7 @@ export function apply(ctx, config) {
   let autoTickBusy = false;
   let autoRoamTimer = null;
   const visitChatTimers = new Map(); // migrationId -> timer, so a visit only auto-chats once
+  const visitPlayTimers = new Map(); // migrationId -> timer for the periodic little game during a visit
   // Set while the kid is doing its pre-departure ritual (walk to center + say bye).
   let departing = null; // { petId, targetName, until }
   const workStates = new Map(); // sessionId -> { state, at, seq, expiresAt, timer }
@@ -492,7 +493,7 @@ export function apply(ctx, config) {
       lastActivityAt = Date.now();
       return result;
     },
-    onVisitAccepted: (info) => scheduleVisitChat(info),
+    onVisitAccepted: (info) => { scheduleVisitChat(info); scheduleVisitPlay(info); },
     // We are the guest-maker here: the host of the visit asks us to bring our own kid
     // home. Run the normal recall so the pet data comes back through the verified
     // transfer path rather than being deleted on the host.
@@ -606,6 +607,7 @@ export function apply(ctx, config) {
         dndEnabled: identity.state.dndEnabled === true,
         workLinkEnabled: identity.state.workLinkEnabled !== false,
         chatMaxRounds: Number(identity.state.chatMaxRounds) || 6,
+        visitPlayMinutes: Number(identity.state.visitPlayMinutes) || 3,
       },
       personaSettings: {
         personality: identity.state.personality || '',
@@ -1016,6 +1018,64 @@ export function apply(ctx, config) {
     visitChatTimers.set(info.migrationId, timer);
   }
 
+  /** How often (ms) the two kids play a quick game while a guest is staying. */
+  function visitPlayDelayMs() {
+    const override = Number(process.env.DSH_DESK_KID_VISIT_PLAY_MS);
+    if (Number.isFinite(override) && override >= 0) return override;
+    const minutes = Math.min(60, Math.max(1, Number(identity.state.visitPlayMinutes) || 3));
+    return minutes * 60000;
+  }
+
+  /**
+   * A guest often stays for a while after the arrival chat has finished. Every few
+   * minutes (settings: 串门多久玩一次小游戏, default 3 min) the host's kid challenges the
+   * guest to rock-paper-scissors, so the visit keeps having little interactions.
+   */
+  function scheduleVisitPlay(info) {
+    if (!info?.sourceInstanceId || !info?.migrationId) return;
+    if (cfg.chatEnabled === false) return;
+    if (visitPlayTimers.has(info.migrationId)) return;
+    const arm = (ms) => {
+      const timer = setTimeout(() => {
+        visitPlayTimers.delete(info.migrationId);
+        void (async () => {
+          try {
+            await runVisitPlay(info);
+          } finally {
+            // Keep playing for as long as that visit is still going.
+            if (identity.state.incomingVisits?.visits?.[info.migrationId]) arm(visitPlayDelayMs());
+          }
+        })();
+      }, ms);
+      timer.unref?.();
+      visitPlayTimers.set(info.migrationId, timer);
+    };
+    arm(visitPlayDelayMs());
+  }
+
+  async function runVisitPlay(info) {
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return;
+    if (identity.state.allowIncoming === false || identity.state.dndEnabled === true) return;
+    const own = localIds()[0];
+    if (!own) return;
+    // Only while their kid is actually on our sofa.
+    const guest = (identity.state.guests || []).find((g) => g.fromInstanceId === info.sourceInstanceId);
+    if (!guest) return;
+    const moves = Object.keys(GAME_MOVES);
+    const move = moves[Math.floor(Math.random() * moves.length)];
+    identity.pushBubble({ petId: own, kind: 'chat', text: '坐了这么久，我们来玩猜拳吧！', durationMs: 4000 });
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    // Maybe the visit ended (or we started hosting someone else) while we waited.
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return;
+    try {
+      const res = await chat.playGame(info.sourceInstanceId, move);
+      if (res?.ok) log('info', `[dsh-desk-kid] visit mini-game sent for ${info.migrationId}: ${move}`);
+      else log('warn', `[dsh-desk-kid] visit mini-game could not start: ${res?.reason || 'unknown'}`);
+    } catch (error) {
+      log('warn', `[dsh-desk-kid] visit mini-game failed: ${error?.message || error}`);
+    }
+  }
+
   /** Ask the neighbour whose kid is visiting us to bring it home. */
   async function sendGuestHome(migrationId) {
     const visit = identity.state.incomingVisits?.visits?.[migrationId];
@@ -1210,6 +1270,7 @@ export function apply(ctx, config) {
         autoRoamAfterMinutes: body.autoRoamAfterMinutes,
         autoVisitMinutes: body.autoVisitMinutes,
         chatMaxRounds: body.chatMaxRounds,
+        visitPlayMinutes: body.visitPlayMinutes,
       });
       lastActivityAt = Date.now();
       payload = { ...(await neighborsPayload()), policy: next };
@@ -1435,6 +1496,8 @@ export function apply(ctx, config) {
       }
       for (const timer of visitChatTimers.values()) clearTimeout(timer);
       visitChatTimers.clear();
+      for (const timer of visitPlayTimers.values()) clearTimeout(timer);
+      visitPlayTimers.clear();
       for (const entry of workStates.values()) if (entry.timer) clearTimeout(entry.timer);
       workStates.clear();
       discovery.stop();

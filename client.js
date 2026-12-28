@@ -999,6 +999,7 @@ window.__ModuleLoader__.load({
         numberRow('autoRoamAfterMinutes', '空闲多久后自动出门', '在 DSH 没有进行中的任务、且没有互动达到这个时间后触发。', '分钟', 5, 5, 240),
         numberRow('autoVisitMinutes', '出门多久后自动回家', '自动放风的串门到点后由本机自动召回。', '分钟', 5, 5, 240),
         numberRow('chatMaxRounds', '每次对话最多几轮', '每轮 = 双方各说一句。你和邻居各自设置上限时，整体以较小的那个为准；到上限前会让大肥鱼自然收尾。', '轮', 1, 1, 20),
+        numberRow('visitPlayMinutes', '串门多久玩一次小游戏', '客人留在家里时，每隔这么久两只孩子玩一局猜拳（接待方发起；1–60 分钟）。', '分钟', 1, 1, 60),
         policyRow('dndEnabled', '勿扰 / 专注模式', '开启后桌宠乖乖待机：不做随机动作、不跟随工作状态、不接待访客、也不自动出门。手动点播动作仍可使用。'),
         policyRow('workLinkEnabled', '跟随 DSH 工作状态做动作', 'Agent 思考、调用工具、等待批准、完成、出错时，桌宠会切换原版对应的工作状态动画。'));
 

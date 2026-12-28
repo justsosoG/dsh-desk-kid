@@ -536,3 +536,82 @@ test('a visit auto-starts a chat on the host, and a host with a guest cannot go 
     rmSync(homeB, { recursive: true, force: true });
   }
 });
+
+test('a long visit keeps having interactions: every visitPlayMinutes the kids play a game', async () => {
+  const homeA = mkdtempSync(join(tmpdir(), 'roam-e2e-play-a-'));
+  const homeB = mkdtempSync(join(tmpdir(), 'roam-e2e-play-b-'));
+  const portA = await freeUdpPort();
+  const portB = await freeUdpPort();
+  const base = { probeIntervalMs: 60000, peerTtlMs: 60000, tailnetImport: false, discoveryIntervalMs: 60000, autoReply: true };
+  // Speed up the periodic game for the test (the real setting is in minutes).
+  const a = spawnNode(homeA, 'PlayA', { ...base, pairingPort: portA }, { DSH_DESK_KID_VISIT_PLAY_MS: '2500' });
+  const b = spawnNode(homeB, 'PlayB', { ...base, pairingPort: portB });
+  try {
+    const [readyA, readyB] = await Promise.all([a.ready, b.ready]);
+    assert.equal(readyA.ready && readyB.ready, true);
+    const stateA = JSON.parse(readFileSync(join(homeA, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const stateB = JSON.parse(readFileSync(join(homeB, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const statusA = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+    const statusB = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
+    await sendBeacon(portA, stateB, statusB.httpPort, 'Mac-B');
+    await sendBeacon(portB, stateA, statusA.httpPort, 'Mac-A');
+    const seen = await waitFor(async () => {
+      const r = (await call(readyA.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
+      return (r.neighbors || []).some((n) => n.online) ? r : null;
+    });
+    assert.ok(seen, 'A discovers B');
+
+    // The policy exposes the interval and accepts it.
+    const pol = (await call(readyA.origin, 'POST', '/dsh-desk-kid/policy', { visitPlayMinutes: 5 })).body;
+    assert.equal(pol.policy.visitPlayMinutes, 5);
+    assert.equal(pol.ok, true);
+
+    // B's kid visits A (A hosts). The periodic game timer runs on A.
+    const visit = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
+    assert.equal(visit.body.ok, true, JSON.stringify(visit.body));
+
+    // After the opening round, the host's kid challenges the guest to rock-paper-scissors.
+    const played = await waitFor(async () => {
+      const s = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+      return (s.travelLog || []).some((e) => e.kind === 'game') ? s : null;
+    }, 20000);
+    assert.ok(played, 'a game should be played during the visit');
+    const gameLines = played.travelLog.filter((e) => e.kind === 'game');
+    assert.ok(gameLines.some((e) => /我出/.test(String(e.text || ''))), `game lines recorded: ${JSON.stringify(gameLines.slice(0, 4))}`);
+
+    // Both kids speak on the host's screen: the guest pet shows the visitor's move, our
+    // own pet shows our move. (Bubbles may expire quickly; check the recent ones.)
+    const disp = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
+    const guestId = visit.body.guestIds[0];
+    const gameBubbles = (disp.bubbles || []).filter((b) => String(b.kind || '').startsWith('game-'));
+    if (gameBubbles.length) {
+      assert.ok(gameBubbles.some((b) => b.petId === guestId), `guest pet says its move: ${JSON.stringify(gameBubbles.map((b) => [b.petId, b.kind, b.text]))}`);
+      assert.ok(gameBubbles.some((b) => b.petId === 'main'), `host kid says its move: ${JSON.stringify(gameBubbles.map((b) => [b.petId, b.kind, b.text]))} / all=${JSON.stringify((disp.bubbles || []).map((b) => [b.petId, b.kind]))}`);
+    }
+
+    // It repeats: wait for a second game round to be recorded on the visitor's machine too.
+    const visitedLog = await waitFor(async () => {
+      const s = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
+      return (s.travelLog || []).filter((e) => e.kind === 'game').length >= 2 ? s : null;
+    }, 15000);
+    assert.ok(visitedLog, 'the visitor machine also records the games (and they repeat)');
+    // No pending/duplicate crash: a recalled visit stops the mini-games.
+    const sent = await call(readyA.origin, 'POST', '/dsh-desk-kid/guests/send-home', {});
+    assert.equal(sent.body.ok, true, JSON.stringify(sent.body));
+    await waitFor(async () => {
+      const s = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+      return !s.incomingVisits?.visits || Object.keys(s.incomingVisits.visits).length === 0;
+    }, 8000);
+    const afterRecall = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+    const gamesAtRecall = (afterRecall.travelLog || []).filter((e) => e.kind === 'game').length;
+    await new Promise((r) => setTimeout(r, 4000));
+    const later = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+    assert.equal((later.travelLog || []).filter((e) => e.kind === 'game').length, gamesAtRecall, 'no games after the visit ended');
+  } finally {
+    const stop = (n) => new Promise((r) => { const t = setTimeout(r, 1500); n.child.once('exit', () => { clearTimeout(t); r(); }); n.child.kill('SIGTERM'); });
+    await Promise.all([stop(a), stop(b)]);
+    await new Promise((r) => setTimeout(r, 200));
+    rmSync(homeA, { recursive: true, force: true });
+    rmSync(homeB, { recursive: true, force: true });
+  }
+});
