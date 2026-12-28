@@ -1,6 +1,7 @@
 # 孩子数据的云端备份 · 设计文档
 
-> 状态：设计稿（待评审），**尚未实现**。适用范围：`dsh-desk-kid` 插件 + 自建小服务（家庭 PVE 上的小 VM/LXC，经家庭网关 HTTPS 暴露）。
+> 状态：**已实现并部署**（2026-12-28，v0.5.0）。实现：[server/](../server/README.md)（Node 24 + Fastify + MySQL 8 + 腾讯云 COS，管理后台 `/deskid/admin`）+ 插件端 [lib/cloud.js](../lib/cloud.js)。生产：PVE LXC 217（10.168.1.66）API，PVE 已有 MySQL（库 `desk_kid_cloud`），APISIX 路由 `gw.qinghuan.fun/deskid`。
+> 与设计稿的差异：① 存储用 MySQL（不是 §5 早期草稿里的 SQLite）+ COS；② 上线时 COS 还没填之前，可用 `STORAGE_DIR` 本地磁盘兜底（配置 COS 后新对象走 COS）；③ 未做找回密码/搬家码（按已定决策）。
 
 ## 0. 已定的决策
 
