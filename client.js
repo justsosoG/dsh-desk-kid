@@ -24,6 +24,18 @@ window.__ModuleLoader__.load({
       return { w, h, boxW: w, boxH: h + 24 + 4 };
     };
     const ASSET_URL = API + '/asset/';
+    const INVITE_URL = 'https://github.com/justsosoG/dsh-desk-kid';
+    // Copied to the clipboard when the family has no neighbour yet ("去邀请邻居").
+    // Keep it short and self-contained enough to paste straight into a chat.
+    const INVITE_TEXT = [
+      '「谁家小孩」——在 DeepSeek Harness 里养一个会串门的小孩。',
+      '安装方法（约 1 分钟）：',
+      '1. 打开 DSH → 左侧「插件」页（或「设置 → 插件管理」）',
+      '2. 点「添加插件」，包名或地址填：' + INVITE_URL,
+      '3. 确认安装并启用，刷新页面/重开会话',
+      '装好后点侧栏的「🍼 领养孩子」，我们两家的娃就能互相串门啦～',
+      '（同一 Wi-Fi / 局域网会自动发现，不用配对码）',
+    ].join('\n');
     const ANIM = {
       idle: 'pet-idle.webm',
       wave: 'pet-wave.webm',
@@ -1361,13 +1373,20 @@ window.__ModuleLoader__.load({
       // grey: both houses would be empty, so the kids still would not meet.
       const hosting = neighbors.filter((n) => n && n.hosting);
       const hostingWho = hosting.length ? (hosting[0].hostingName || hosting[0].kidName || hosting[0].name) : '';
-      const title = isAway ? '叫孩子回家吃饭' : hostingWho ? '有朋友在家做客' : '别老待在家里';
-      const disabled = Boolean(busy || !data || (!isAway && !canGoOut));
+      // No neighbour at all (nobody online and nobody ever discovered): instead of a dead
+      // grey 别老待在家里, the button turns into an invitation that copies the install
+      // instructions for the parent to forward. A known-but-offline friend keeps the
+      // normal grey state.
+      const knownNeighbors = data && Number.isFinite(data.knownNeighbors) ? data.knownNeighbors : neighbors.length;
+      const invite = !isAway && !hostingWho && neighbors.length === 0 && knownNeighbors === 0;
+      const title = isAway ? '叫孩子回家吃饭' : hostingWho ? '有朋友在家做客' : invite ? '去邀请邻居' : '别老待在家里';
+      const disabled = Boolean(busy || !data || (!isAway && !invite && !canGoOut));
       const anyHomeNeighbor = neighbors.some((n) => n && n.accepting);
       const reason = !data ? '正在读取孩子状态…'
         : isAway ? '把孩子叫回家吃饭'
-          : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
-            : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了。在「谁家小孩 → 有客人在家」里可以送 TA 回家' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
+          : invite ? '把安装方法复制下来，发给朋友也装一个，就能一起串门啦'
+            : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
+              : eligible.length === 0 ? (hostingWho ? hostingWho + ' 正在你家做客——你出门的话两家都空了。在「谁家小孩 → 有客人在家」里可以送 TA 回家' : anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : knownNeighbors > 0 ? '邻居暂时不在线，等 TA 上线就能一起玩' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
       const kidName = (data && data.kidName) || '大肥鱼';
       const parentTitle = (data && data.parentTitle) || '家长';
       const showMessage = (text) => {
@@ -1406,8 +1425,38 @@ window.__ModuleLoader__.load({
               ? h('div', { className: 'dpr-home-msg' }, message)
               : wide ? h('div', { className: 'dpr-home-msg' }, '家里还没有小孩。领养一个，它会住在你屏幕上。') : null));
       }
+      // navigator.clipboard needs a secure context and permission; fall back to a hidden
+      // textarea + execCommand so the copy also works in the DSH Electron window.
+      const copyToClipboard = async (text) => {
+        try {
+          if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+          }
+        } catch { /* fall through to the DOM fallback */ }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.top = '-1000px';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand ? document.execCommand('copy') : false;
+          document.body.removeChild(ta);
+          return Boolean(ok);
+        } catch {
+          return false;
+        }
+      };
       const act = async () => {
         if (disabled) return;
+        if (invite) {
+          const ok = await copyToClipboard(INVITE_TEXT);
+          showMessage(ok ? '已复制到剪贴板，去发送给邻居吧' : '复制失败，请手动把这个地址发给邻居：' + INVITE_URL);
+          return;
+        }
         setBusy(true);
         try {
           if (isAway) {
@@ -1436,7 +1485,7 @@ window.__ModuleLoader__.load({
         title: reason,
         'aria-label': label,
         onClick: act,
-      }, wide ? label : (isAway ? '🏠' : hostingWho ? '🧒' : '🚶'));
+      }, wide ? label : (isAway ? '🏠' : hostingWho ? '🧒' : invite ? '📨' : '🚶'));
       const chatBtn = h('button', {
         type: 'button',
         className: 'dpr-home-half' + (wide ? '' : ' is-rail'),

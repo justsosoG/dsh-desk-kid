@@ -472,8 +472,8 @@ test('the sidebar explains "greyed out" when a neighbour kid is visiting us', ()
 
 test('the go-out button renames itself while a friend is visiting', () => {
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
-  assert.match(client, /const title = isAway \? '叫孩子回家吃饭' : hostingWho \? '有朋友在家做客' : '别老待在家里';/);
-  assert.match(client, /isAway \? '🏠' : hostingWho \? '🧒' : '🚶'/);
+  assert.match(client, /const title = isAway \? '叫孩子回家吃饭' : hostingWho \? '有朋友在家做客' : invite \? '去邀请邻居' : '别老待在家里';/);
+  assert.match(client, /isAway \? '🏠' : hostingWho \? '🧒' : invite \? '📨' : '🚶'/);
   // hostingWho must be computed before it is used in the label
   const src = client.slice(client.indexOf('const canGoOut = Boolean'));
   assert.ok(src.indexOf('const hostingWho =') < src.indexOf('const title ='), 'declaration order');
@@ -499,4 +499,30 @@ test('sending a guest home is reachable from settings, the sidebar tooltip and t
   assert.match(main, /if \(entry\.pet && entry\.pet\.guest\) \{/);
   assert.match(main, /label: `🏠 送 \$\{guestName\} 回家`/);
   assert.match(main, /localAction\('\/local\/send-home'/);
+});
+
+test('with no neighbour at all the go-out button invites one and copies the install guide', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  // host: tells the sidebar how many neighbours are known (online or not)
+  assert.match(index, /knownNeighbors: Object\.keys\(identity\.state\.peers \|\| \{\}\)\.length/);
+  // state machine: invite only when nobody is online AND nobody was ever discovered
+  assert.match(client, /const knownNeighbors = data && Number\.isFinite\(data\.knownNeighbors\) \? data\.knownNeighbors : neighbors\.length;/);
+  assert.match(client, /const invite = !isAway && !hostingWho && neighbors\.length === 0 && knownNeighbors === 0;/);
+  assert.match(client, /: invite \? '去邀请邻居' : '别老待在家里';/);
+  assert.match(client, /const disabled = Boolean\(busy \|\| !data \|\| \(!isAway && !invite && !canGoOut\)\);/);
+  // an offline friend is not "no neighbour": still grey with its own reason
+  assert.match(client, /knownNeighbors > 0 \? '邻居暂时不在线，等 TA 上线就能一起玩' : '附近没有可以串门的邻居'/);
+  // the invite text is a complete install guide, ready to paste
+  assert.match(client, /const INVITE_URL = 'https:\/\/github\.com\/justsosoG\/dsh-desk-kid';/);
+  assert.match(client, /const INVITE_TEXT = \[/);
+  assert.match(client, /「谁家小孩」——在 DeepSeek Harness 里养一个会串门的小孩。/);
+  assert.match(client, /'2\. 点「添加插件」，包名或地址填：' \+ INVITE_URL/);
+  assert.match(client, /'3\. 确认安装并启用，刷新页面\/重开会话'/);
+  // click handling: copy (with a DOM fallback), then the confirmation message
+  assert.match(client, /const copyToClipboard = async \(text\) => \{/);
+  assert.match(client, /navigator\.clipboard\.writeText\(text\)/);
+  assert.match(client, /document\.execCommand\('copy'\)/);
+  assert.match(client, /if \(invite\) \{\s*\n\s*const ok = await copyToClipboard\(INVITE_TEXT\);/);
+  assert.match(client, /ok \? '已复制到剪贴板，去发送给邻居吧' : '复制失败/);
 });
