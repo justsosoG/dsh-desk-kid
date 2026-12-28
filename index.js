@@ -700,6 +700,9 @@ export function apply(ctx, config) {
     return {
       ok: true,
       deviceName: identity.state.deviceName,
+      // Startup update-check result (also shown in the settings payload).
+      version: packageVersion,
+      update: updater.info(),
       // Until the parent adopts a kid there is nothing on screen and no kid actions.
       adopted: identity.isAdopted(),
       petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
