@@ -410,3 +410,15 @@ test('departure ritual: walk to center + say bye before leaving', () => {
   assert.match(client, /data\.departing/);
   assert.match(client, /bubble\.kind === 'farewell'/);
 });
+
+test('farewell announces the neighbor kid name', () => {
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const discovery = readFileSync(new URL('../lib/discovery.js', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../lib/server.js', import.meta.url), 'utf8');
+  assert.match(index, /peer\.kidName \|\| peer\.alias \|\| peer\.deviceName/);
+  assert.match(index, /kidName: peer\.kidName \|\| ''/);
+  assert.match(discovery, /kidName: String\(identity\.state\.localPets/);
+  assert.match(discovery, /kidName: msg\.kidName/);
+  assert.match(discovery, /kidName: String\(answered\.kidName/);
+  assert.match(server, /kidName: String\(identity\.state\.localPets/);
+});

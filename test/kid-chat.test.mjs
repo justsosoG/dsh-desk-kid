@@ -118,3 +118,35 @@ test('farewellLine names the destination and is remembered', async () => {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('LLM calls retry without temperature when the provider rejects it', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-notemp-'));
+  try {
+    const store = new IdentityStore(join(home, 'state.json'));
+    const calls = [];
+    // First call (with temperature) errors; retry (without) succeeds.
+    const llm = {
+      async *stream(o) {
+        calls.push(o);
+        if ('temperature' in o) {
+          yield { type: 'finish', reason: { kind: 'error', failure: { message: 'auto does not support parameter(s): temperature' } } };
+          return;
+        }
+        yield { type: 'text-delta', index: 0, text: '好呀我去玩啦～' };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    };
+    const chat = createChat({
+      identity: store, config: normalizeConfig({ chatEnabled: true }),
+      ctx: { get: (k) => (k === 'llm' ? llm : k === 'agentDefaultModel' ? { currentSelection: () => ({ provider: 'ali', model: 'auto' }) } : undefined) },
+      persona: () => ({ parentTitle: '妈妈' }),
+    });
+    const r = await chat.kidChat('去玩了哦');
+    assert.equal(r.ok, true);
+    assert.equal(r.text, '好呀我去玩啦～');
+    assert.equal(calls.length, 2, 'retried once without temperature');
+    assert.ok('temperature' in calls[0] && !('temperature' in calls[1]));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

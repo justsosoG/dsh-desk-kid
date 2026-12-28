@@ -450,6 +450,7 @@ export function apply(ctx, config) {
       accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true,
       allowOutgoing: peer.allowOutgoing !== false,
       chatMaxRounds: Number(peer.chatMaxRounds) || 0,
+      kidName: peer.kidName || '',
       friendship: {
         score,
         title: friendshipTitle(score),
@@ -771,7 +772,9 @@ export function apply(ctx, config) {
     // Departure ritual: the kid walks to the center of the screen and says bye to
     // the parent (naming where it is going) before it actually leaves. Best-effort:
     // any failure here still proceeds to the visit.
-    const farewellName = peer.alias || peer.deviceName;
+    // Announce where we're going by the neighbor's kid name when known, else the
+    // neighbor's nickname / computer name.
+    const farewellName = peer.kidName || peer.alias || peer.deviceName;
     const leavingId = ids[0];
     try {
       const bye = await chat.farewellLine(farewellName);

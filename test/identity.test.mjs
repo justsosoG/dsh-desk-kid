@@ -122,3 +122,17 @@ test('hostname placeholder bogon is replaced by the real computer name; keys and
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('peer records keep the neighbor kid name', () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-kidname-'));
+  try {
+    const store = new IdentityStore(join(home, 'state.json'));
+    store.upsertPeer({ instanceId: 'p1', deviceName: 'pet-roam-test', addresses: ['10.0.0.2:7342'] }, 'k', Date.now(), { kidName: '小蓝' });
+    assert.equal(store.state.peers.p1.kidName, '小蓝');
+    // A later heartbeat without kidName keeps the last known one.
+    store.upsertPeer({ instanceId: 'p1', deviceName: 'pet-roam-test', addresses: ['10.0.0.2:7342'] }, 'k', Date.now(), {});
+    assert.equal(store.state.peers.p1.kidName, '小蓝');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
