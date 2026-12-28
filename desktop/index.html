@@ -38,15 +38,20 @@
     position: absolute;
     top: 6px;
     left: 50%;
-    transform: translateX(-50%);
-    max-width: 300px;
+    /* #pet is scaled by petSize/462, which would shrink the text on small pets.
+       --bs (set by the renderer) counter-scales the bubble so the words stay the
+       same readable size on screen whatever the kid's size is. */
+    --bs: 1;
+    transform: translateX(-50%) scale(var(--bs));
+    transform-origin: top center;
+    max-width: 320px;
     box-sizing: border-box;
     background: #fff;
     color: #16324a;
     border-radius: 12px;
-    padding: 7px 11px;
-    font-size: 13px;
-    line-height: 1.45;
+    padding: 9px 13px;
+    font-size: 17px;
+    line-height: 1.5;
     box-shadow: 0 4px 14px rgba(0, 0, 0, .18);
     word-break: break-word;
     text-align: center;
@@ -78,7 +83,7 @@
     align-items: center;
     gap: 5px;
     white-space: nowrap;
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: #fff;
     background: rgba(20, 34, 46, .78);
@@ -88,8 +93,8 @@
   }
   #guestBadge { font-weight: 400; opacity: .78; }
   @keyframes pop {
-    0% { transform: translateX(-50%) translateY(6px) scale(.95); opacity: 0; }
-    100% { transform: translateX(-50%) translateY(0) scale(1); opacity: 1; }
+    0% { transform: translateX(-50%) translateY(6px) scale(calc(var(--bs, 1) * .95)); opacity: 0; }
+    100% { transform: translateX(-50%) translateY(0) scale(var(--bs, 1)); opacity: 1; }
   }
 </style>
 </head>

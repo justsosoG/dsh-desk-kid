@@ -21,9 +21,9 @@ function freeUdpPort() {
   });
 }
 
-function spawnNode(home, name, config) {
+function spawnNode(home, name, config, extraEnv = {}) {
   const child = fork(runner, [], {
-    env: { ...process.env, DSH_HOME: home, DSH_DESK_KID_DESKTOP: '0', DSH_DESK_KID_DEVICE_NAME: `Mac-${name}`, ROAM_TEST_CONFIG_JSON: JSON.stringify(config) },
+    env: { ...process.env, DSH_HOME: home, DSH_DESK_KID_DESKTOP: '0', DSH_DESK_KID_DEVICE_NAME: `Mac-${name}`, ROAM_TEST_CONFIG_JSON: JSON.stringify(config), ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let out = '';
@@ -322,5 +322,54 @@ test('two standalone hosts: auto discovery, self name, two consent switches, ren
     })));
     rmSync(homeA, { recursive: true, force: true });
     rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+test('a fresh install stays childless until POST /adopt', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-e2e-adopt-'));
+  const port = await freeUdpPort();
+  const base = { probeIntervalMs: 60000, peerTtlMs: 60000, tailnetImport: false, discoveryIntervalMs: 60000 };
+  // DSH_DESK_KID_ADOPT=0 → do not pre-adopt: exercise the untouched first-run state.
+  const node = spawnNode(home, 'Adopt', { ...base, pairingPort: port }, { DSH_DESK_KID_ADOPT: '0' });
+  try {
+    const ready = await node.ready;
+    assert.ok(ready, 'plugin booted');
+    const origin = ready.origin;
+
+    const before = await call(origin, 'GET', '/dsh-desk-kid/display');
+    assert.equal(before.body.adopted, false, 'install reports not adopted');
+    assert.deepEqual(before.body.localPets, [], 'nothing on screen before adopting');
+    assert.equal(before.body.canGoOut, false);
+
+    // Kid actions are refused before adoption.
+    const roam = await call(origin, 'POST', '/dsh-desk-kid/roam', { instanceId: 'whoever' });
+    assert.equal(roam.body.reason, 'not-adopted');
+    const renamed = await call(origin, 'POST', '/dsh-desk-kid/pet/rename', { name: '小豆' });
+    assert.equal(renamed.body.reason, 'not-adopted');
+    const chat = await call(origin, 'POST', '/dsh-desk-kid/kid/chat', { text: 'hello' });
+    assert.equal(chat.body.reason, 'not-adopted');
+
+    const adopted = await call(origin, 'POST', '/dsh-desk-kid/adopt', { name: '小豆' });
+    assert.equal(adopted.body.ok, true);
+    assert.equal(adopted.body.kidName, '小豆');
+
+    const after = await call(origin, 'GET', '/dsh-desk-kid/display');
+    assert.equal(after.body.adopted, true);
+    assert.deepEqual(after.body.localPets.map((p) => p.name), ['小豆']);
+    assert.equal(after.body.kidName, '小豆');
+    // The greeting bubble is length-aware, never a 2.6s flash.
+    const greet = (after.body.bubbles || []).find((b) => b.kind === 'greet');
+    assert.ok(greet, 'adopt greets the parent');
+    assert.ok(greet.expiresAt - greet.createdAt >= 4500, 'greeting stays long enough to read');
+
+    // A neighbour sees this household's kid name and that there is a kid to visit.
+    const status = await call(origin, 'GET', '/dsh-desk-kid/status');
+    assert.equal(status.body.localPets[0].name, '小豆');
+
+    const again = await call(origin, 'POST', '/dsh-desk-kid/adopt', {});
+    assert.equal(again.body.reason, 'already-adopted');
+  } finally {
+    node.child.kill('SIGTERM');
+    rmSync(home, { recursive: true, force: true });
   }
 });

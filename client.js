@@ -442,7 +442,7 @@ window.__ModuleLoader__.load({
         else if (bubble && bubble.kind === 'reply') anim = ANIM.happy;
         else if (walkingPet === p.id) anim = ANIM.walk;
         const labelStyle = { fontSize: '12px', fontWeight: 600, color: '#fff', background: 'rgba(20,34,46,.78)', padding: '2px 9px', borderRadius: '999px', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', pointerEvents: 'none', marginTop: '-4px' };
-        const bubbleStyle = { maxWidth: '260px', background: '#fff', color: '#16324a', borderRadius: '12px', padding: '7px 11px', fontSize: '13px', lineHeight: 1.45, boxShadow: '0 4px 14px rgba(0,0,0,.18)', marginBottom: '4px', animation: 'dpr-pop .25s ease-out', wordBreak: 'break-word', pointerEvents: 'none' };
+        const bubbleStyle = { maxWidth: '340px', background: '#fff', color: '#16324a', borderRadius: '12px', padding: '9px 13px', fontSize: '16px', lineHeight: 1.5, boxShadow: '0 4px 14px rgba(0,0,0,.18)', marginBottom: '4px', animation: 'dpr-pop .25s ease-out', wordBreak: 'break-word', pointerEvents: 'none' };
         const video = h(PetCanvas, { key: p.id, anim });
         nodes.push(h('div', {
           key: p.id,
@@ -494,6 +494,7 @@ window.__ModuleLoader__.load({
       const [portraitDays, setPortraitDays] = useState(7);
       const [sizeDraft, setSizeDraft] = useState(462);
       const [parentTitleDraft, setParentTitleDraft] = useState('家长');
+      const [adoptName, setAdoptName] = useState(''); // name for the kid being adopted
       const [personaInit, setPersonaInit] = useState(false);
       const alive = useRef(true);
 
@@ -671,6 +672,7 @@ window.__ModuleLoader__.load({
             'outgoing-disabled': '你已关闭「允许到别人家串门」',
             'incoming-disabled': '对方现在不接待访客',
             'host-away': 'TA 家的孩子不在家，去也碰不上，先不去啦',
+            'no-kid': '那家还没领养孩子，等 TA 领养了再去',
             dnd: '当前是勿扰模式，桌宠不会出门',
             full: '对方客厅已经坐满啦（最多 6 只）',
             'unknown-peer': '邻居信息已过期，请稍候重试',
@@ -704,6 +706,19 @@ window.__ModuleLoader__.load({
           setMessage(r.ok ? '访客已回家' : '召回失败：' + (r.reason || ''));
           await load();
         } catch (e) { setError(e.message || String(e)); } finally { setBusy(''); }
+      };
+
+      const doAdopt = async () => {
+        setBusy('adopt'); setError(''); setMessage('');
+        try {
+          const draft = adoptName.trim();
+          const r = await api('/adopt', 'POST', draft ? { name: draft } : {});
+          if (r && r.ok) {
+            setMessage('「' + r.kidName + '」到家啦，现在就在你屏幕上。');
+            setAdoptName('');
+          } else setError('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
+        } catch (e) { setError('领养失败：' + (e.message || String(e))); }
+        finally { setBusy(''); await load(); }
       };
 
       if (!data) {
@@ -929,8 +944,9 @@ window.__ModuleLoader__.load({
           style: S.btn,
           onClick: () => setEditing({ instanceId: n.instanceId, draft: n.customName ? n.name : '' }),
         }, '改名');
-        const goLabel = visiting ? '出发中…' : !n.online ? '离线' : n.away ? '孩子不在家' : !n.accepting ? '暂不接待' : policy.dndEnabled ? '勿扰中' : !policy.allowOutgoing ? '已停止出门' : '去 TA 家串门';
+        const goLabel = visiting ? '出发中…' : !n.online ? '离线' : n.hasKid === false ? '还没领养' : n.away ? '孩子不在家' : !n.accepting ? '暂不接待' : policy.dndEnabled ? '勿扰中' : !policy.allowOutgoing ? '已停止出门' : '去 TA 家串门';
         const goTitle = !n.online ? '对方离线，等 TA 上线后再串门'
+          : n.hasKid === false ? '那家还没有领养孩子，等 TA 领养了再去'
           : n.away ? 'TA 家的孩子也不在家，去了碰不上，等 TA 回来再去'
             : !n.accepting ? '对方关闭了「允许别人来我们家串门」'
               : policy.dndEnabled ? '勿扰模式中，不会出门' : !policy.allowOutgoing ? '你关闭了「允许到别人家串门」' : '带本机桌宠去这一家';
@@ -955,7 +971,8 @@ window.__ModuleLoader__.load({
               n.friendship ? h('span', { style: S.badgeGo, title: '一起玩过 ' + n.friendship.visits + ' 次串门 · 收到 ' + n.friendship.giftsReceived + ' 份礼物 · 玩过 ' + n.friendship.games + ' 次游戏' }, n.friendship.title + ' · 好感 ' + n.friendship.score) : null,
               n.chatMaxRounds ? h('span', { style: S.muted, title: '对方设置的每次对话最多几轮；整体上限取双方较小值' }, '对话上限 ' + n.chatMaxRounds + ' 轮') : null,
               n.customName ? h('span', { style: S.muted }, '机器名：' + n.deviceName) : null,
-              n.petCount ? h('span', { style: S.muted }, n.petCount + ' 只桌宠') : null),
+              n.petCount ? h('span', { style: S.muted }, n.petCount + ' 只桌宠') : null,
+              n.hasKid === false ? h('span', { style: S.muted }, '这家还没领养孩子') : null),
             h('div', { style: S.actions }, renameBtn,
               n.online ? h('button', { style: S.btn, disabled: busy === 'chat:' + n.instanceId, onClick: () => chatWith(n) }, busy === 'chat:' + n.instanceId ? '发起中…' : '聊两句') : null,
               goBtn)),
@@ -976,6 +993,25 @@ window.__ModuleLoader__.load({
       const header = h('div', { style: S.header },
         h('h2', { style: S.title }, '谁家小孩'),
         h('span', { style: S.badgeGo }, '共 ' + data.total + ' 位邻居 · ' + data.onlineCount + ' 位在线'));
+
+      // Nothing to configure until there is a kid in the house.
+      if (data.self && data.self.adopted === false) {
+        const adoptCard = h('div', { style: S.card },
+          h('div', { style: S.row }, h('span', { style: S.subTitle }, '领养一个孩子')),
+          h('div', { style: S.muted }, '装好插件后家里还没有小孩。领养一个，它会立刻出现在屏幕上：自己走动、跟邻居家的孩子串门、跟你聊悄悄话。'),
+          h('div', { style: S.row },
+            h('input', {
+              style: S.input, type: 'text', maxLength: 24, placeholder: '给孩子起个名字（留空则叫「大肥鱼」）',
+              value: adoptName, onChange: (ev) => setAdoptName(ev.target.value),
+            }),
+            h('button', { style: S.btnPrimary, disabled: busy === 'adopt', onClick: doAdopt }, busy === 'adopt' ? '正在领养…' : '🍼 领养孩子')));
+        return h('div', { style: S.root },
+          header,
+          message ? h('div', { style: S.ok }, message) : null,
+          error ? h('div', { style: S.err }, error) : null,
+          adoptCard,
+          neighborCard);
+      }
 
       return h('div', { style: S.root },
         header,
@@ -1065,6 +1101,11 @@ window.__ModuleLoader__.load({
       '.dpr-home-half:hover{background:var(--dsw-alias-button-floating-hover)}',
       '.dpr-home-half:disabled{opacity:.55;cursor:not-allowed}',
       '.dpr-home-half.is-rail{width:36px;height:36px;padding:0;flex:none;font-size:16px}',
+      // A fresh install has no kid yet: the row collapses into a single adopt button.
+      '.dpr-adopt{box-sizing:border-box;width:100%;flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:center;gap:6px;height:38px;padding:8px 10px;border:.5px solid transparent;border-radius:var(--dsw-radius-md);background:var(--dsw-alias-button-info-fill,#4d6bfe);color:var(--dsw-alias-label-on-color,#fff);font:inherit;font-size:14px;font-weight:600;line-height:20px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.dpr-adopt:hover:not(:disabled){background:var(--dsw-alias-button-info-hover,#6b85ff)}',
+      '.dpr-adopt:disabled{opacity:.55;cursor:not-allowed}',
+      '.dpr-adopt.is-rail{width:36px;height:36px;padding:0;flex:none;font-size:16px}',
       '.dpr-home-msg{font-size:11.5px;line-height:1.4;opacity:.72;text-align:center;overflow-wrap:anywhere}',
       // Kid-chat is a main-area panel (like a session), not a dialog: DSH theme surface,
       // a session-style header, a centered transcript column with plain text left (kid) /
@@ -1216,7 +1257,7 @@ window.__ModuleLoader__.load({
       const reason = !data ? '正在读取孩子状态…'
         : isAway ? '把孩子叫回家吃饭'
           : !data.canGoOut ? (data.dndEnabled ? '勿扰模式中，孩子现在不出门' : '已关闭「允许到别人家串门」')
-            : eligible.length === 0 ? (anyHomeNeighbor ? '邻居家孩子都不在家，等 TA 回来再去' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
+            : eligible.length === 0 ? (anyHomeNeighbor ? '邻居家暂时没人接待（孩子不在家，或还没领养）' : '附近没有可以串门的邻居') : '让孩子出去找邻居玩';
       const kidName = (data && data.kidName) || '大肥鱼';
       const parentTitle = (data && data.parentTitle) || '家长';
       const showMessage = (text) => {
@@ -1224,6 +1265,38 @@ window.__ModuleLoader__.load({
         if (messageTimer.current) clearTimeout(messageTimer.current);
         messageTimer.current = setTimeout(() => setMessage(''), 5000);
       };
+      const adopt = async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          const r = await api('/adopt', 'POST', {});
+          if (r && r.ok) showMessage('「' + (r.kidName || '孩子') + '」到家啦，跟 TA 打个招呼吧～');
+          else showMessage('领养失败：' + ((r && (r.message || r.reason)) || '未知错误'));
+        } catch (e) {
+          showMessage('领养失败：' + (e && e.message ? e.message : e));
+        } finally {
+          setBusy(false);
+          await refresh();
+        }
+      };
+      // A fresh install has no kid on screen: adopting is the only action offered.
+      if (data && data.adopted === false) {
+        const adoptBtn = h('button', {
+          type: 'button',
+          className: 'dpr-adopt' + (wide ? '' : ' is-rail'),
+          disabled: busy,
+          title: '领养一个孩子：它会出现在屏幕上，能走动、能跟邻居家的孩子串门',
+          'aria-label': '领养孩子',
+          onClick: adopt,
+        }, busy ? '正在领养…' : (wide ? '🍼 领养孩子' : '🍼'));
+        return h(React.Fragment, null,
+          h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS),
+          h('div', { className: 'dpr-home-act' + (wide ? '' : ' is-rail') }, children,
+            h('div', { className: 'dpr-home-row' }, adoptBtn),
+            message
+              ? h('div', { className: 'dpr-home-msg' }, message)
+              : wide ? h('div', { className: 'dpr-home-msg' }, '家里还没有小孩。领养一个，它会住在你屏幕上。') : null));
+      }
       const act = async () => {
         if (disabled) return;
         setBusy(true);
@@ -1237,7 +1310,7 @@ window.__ModuleLoader__.load({
           } else {
             const pick = eligible[Math.floor(Math.random() * eligible.length)];
             await api('/roam', 'POST', { instanceId: pick.instanceId });
-            showMessage('孩子去「' + pick.name + '」家串门啦～');
+            showMessage('孩子去「' + (pick.kidName || pick.name) + '」家串门啦～');
           }
           await refresh();
         } catch (e) {

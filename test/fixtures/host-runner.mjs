@@ -4,12 +4,18 @@
  * No dsh-pet mock exists: the plugin owns its minimal pet store.
  */
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { apply } from '../../index.js';
 
 const config = JSON.parse(process.env.ROAM_TEST_CONFIG_JSON || '{}');
 const stateFile = join(process.env.DSH_HOME, 'dsh-desk-kid', 'state.json');
+// A fresh install has no kid until it is adopted; tests opt out with DSH_DESK_KID_ADOPT=0.
+if (process.env.DSH_DESK_KID_ADOPT !== '0') {
+  mkdirSync(dirname(stateFile), { recursive: true });
+  if (!existsSync(stateFile)) writeFileSync(stateFile, JSON.stringify({ adopted: true }));
+}
+
 const pluginRoutes = [];
 const disposers = [];
 const logLines = [];

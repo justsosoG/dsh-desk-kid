@@ -136,6 +136,12 @@
     setAnim(anim);
   }
 
+  /** Counter-scale factor for the speech bubble: never shrink, enlarge small pets only. */
+  function bubbleScale(size) {
+    const s = Math.max(0.01, (Number(size) || 462) / 462);
+    return String(Math.min(1.4, Math.max(1, 1 / s)));
+  }
+
   function applyPetSize(size) {
     const next = Math.min(720, Math.max(260, Number(size) || 462));
     if (next === petSize) return;
@@ -271,6 +277,9 @@
   bridge.onState(function (state) {
     if (!state || !state.pet) return;
     if (state.petSize !== undefined) applyPetSize(state.petSize);
+    // #pet is scaled by petSize/462, so counter-scale the bubble (capped) to keep its
+    // words at a readable on-screen size for small pets too.
+    bubbleEl.style.setProperty('--bs', bubbleScale(state.petSize !== undefined ? state.petSize : petSize));
     if (state.videoBase) videoBase = state.videoBase;
     if (state.manifest) manifest = state.manifest;
     pet = state.pet;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply, makeLogger } from '../index.js';
@@ -47,6 +47,9 @@ test('standalone apply boots without dsh-pet and serves /status and /display', a
   const previousDesktop = process.env.DSH_PET_ROAM_DESKTOP;
   process.env.DSH_HOME = home;
   process.env.DSH_PET_ROAM_DESKTOP = '0';
+  // Pre-adopt: this test covers the booted-with-a-kid path (fresh installs start empty).
+  mkdirSync(join(home, 'dsh-desk-kid'), { recursive: true });
+  writeFileSync(join(home, 'dsh-desk-kid', 'state.json'), JSON.stringify({ adopted: true }));
   const unhandled = [];
   const onUnhandled = (reason) => unhandled.push(reason);
   process.on('unhandledRejection', onUnhandled);

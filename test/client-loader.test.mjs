@@ -335,7 +335,7 @@ test('host-away gating is wired through offer/transfer, neighbor view, sidebar a
   const main = readFileSync(new URL('../desktop/main.cjs', import.meta.url), 'utf8');
   assert.match(server, /reason: 'host-away'/);
   assert.match(server, /getLocalPetIds\(\)\.length === 0/);
-  assert.match(server, /roam\/transfer[\s\S]{0,260}host-away/);
+  assert.match(server, /roam\/transfer[\s\S]{0,400}host-away/);
   assert.match(index, /if \(peer\.away === true\)/);
   assert.match(index, /away: peer\.away === true/);
   assert.match(index, /p\.away !== true/);
@@ -415,10 +415,47 @@ test('farewell announces the neighbor kid name', () => {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const discovery = readFileSync(new URL('../lib/discovery.js', import.meta.url), 'utf8');
   const server = readFileSync(new URL('../lib/server.js', import.meta.url), 'utf8');
-  assert.match(index, /peer\.kidName \|\| peer\.alias \|\| peer\.deviceName/);
-  assert.match(index, /kidName: peer\.kidName \|\| ''/);
+  assert.ok(index.includes("(peer.hasKid === false ? '' : peer.kidName) || peer.alias || peer.deviceName"),
+    'farewell prefers the neighbour kid name, then alias, then machine name');
+  assert.match(index, /if \(peer\.hasKid === false\) \{[\s\S]{0,200}reason: 'no-kid'/);
+  assert.match(index, /kidName: peer\.hasKid === false \? '' : \(peer\.kidName \|\| ''\)/);
   assert.match(discovery, /kidName: String\(identity\.state\.localPets/);
   assert.match(discovery, /kidName: msg\.kidName/);
   assert.match(discovery, /kidName: String\(answered\.kidName/);
   assert.match(server, /kidName: String\(identity\.state\.localPets/);
+});
+
+test('adoption is offered in sidebar + settings, and bubbles render larger', () => {
+  const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
+  const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../desktop/index.html', import.meta.url), 'utf8');
+  const renderer = readFileSync(new URL('../desktop/renderer.js', import.meta.url), 'utf8');
+  const identity = readFileSync(new URL('../lib/identity.js', import.meta.url), 'utf8');
+  const discovery = readFileSync(new URL('../lib/discovery.js', import.meta.url), 'utf8');
+  // host: install path gates the kid behind adoption, and says so to the UI + neighbours
+  assert.match(index, /new IdentityStore\(stateFilePath\(\), legacyStateFilePath\(\), \{ adoptGate: true \}\)/);
+  assert.match(index, /path === '\/adopt'/);
+  assert.match(index, /adopted: identity\.isAdopted\(\)/);
+  assert.match(index, /return \{ ok: false, reason: 'not-adopted' \}/);
+  assert.match(identity, /isAdopted\(\) \{/);
+  assert.match(identity, /adopt\(name\) \{/);
+  assert.match(discovery, /hasKid: identity\.state\.adopted !== false/);
+  // sidebar: before adoption the row collapses to a single 领养孩子 button
+  assert.match(client, /data\.adopted === false/);
+  assert.match(client, /'🍼 领养孩子'/);
+  assert.match(client, /api\('\/adopt', 'POST'/);
+  assert.match(client, /className: 'dpr-adopt'/);
+  assert.match(client, /aria-label': '领养孩子'/);
+  // settings: an adoption card replaces the kid settings until there is a kid
+  assert.match(client, /data\.self\.adopted === false/);
+  assert.match(client, /领养一个孩子/);
+  // readable bubbles: overlay 16px, native 17px with a counter-scale so small pets
+  // do not shrink the words
+  assert.match(client, /fontSize: '16px'/);
+  assert.match(html, /font-size: 17px/);
+  assert.match(html, /max-width: 320px/);
+  assert.match(html, /--bs: 1/);
+  assert.match(html, /transform: translateX\(-50%\) scale\(var\(--bs\)\)/);
+  assert.match(renderer, /function bubbleScale/);
+  assert.match(renderer, /setProperty\('--bs'/);
 });

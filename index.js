@@ -205,7 +205,8 @@ export function apply(ctx, config) {
   // Read the previous companion state once (device id + paired neighbors) when the new file is absent.
   // One-time data migration from the previous package id (dsh-pet-roam → dsh-desk-kid).
   migrateLegacyDataDir();
-  const identity = new IdentityStore(stateFilePath(), legacyStateFilePath());
+  // adoptGate: a first run shows no kid on screen until the parent adopts one.
+  const identity = new IdentityStore(stateFilePath(), legacyStateFilePath(), { adoptGate: true });
   const localIds = () => identity.availableLocalPets().map((p) => p.id);
   let discovery;
   let transfer;
@@ -447,10 +448,11 @@ export function apply(ctx, config) {
       petCount: Array.isArray(peer.pets) ? peer.pets.length : 0,
       // A visit is pointless when the neighbor's own kid is out — nobody is home.
       away: peer.away === true,
-      accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true,
+      accepting: peer.allowIncoming !== false && peer.dndEnabled !== true && peer.away !== true && peer.hasKid !== false,
+      hasKid: peer.hasKid !== false,
       allowOutgoing: peer.allowOutgoing !== false,
       chatMaxRounds: Number(peer.chatMaxRounds) || 0,
-      kidName: peer.kidName || '',
+      kidName: peer.hasKid === false ? '' : (peer.kidName || ''),
       friendship: {
         score,
         title: friendshipTitle(score),
@@ -493,6 +495,7 @@ export function apply(ctx, config) {
       self: {
         instanceId: identity.state.instanceId,
         deviceName: identity.state.deviceName,
+        adopted: identity.isAdopted(),
         petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
         kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
         parentTitle: identity.state.parentTitle || '家长',
@@ -601,6 +604,8 @@ export function apply(ctx, config) {
     return {
       ok: true,
       deviceName: identity.state.deviceName,
+      // Until the parent adopts a kid there is nothing on screen and no kid actions.
+      adopted: identity.isAdopted(),
       petName: identity.availableLocalPets()[0]?.name || '大肥鱼',
       kidName: identity.state.localPets?.[0]?.name || '大肥鱼',
       parentTitle: identity.state.parentTitle || '家长',
@@ -617,7 +622,8 @@ export function apply(ctx, config) {
         .map((p) => ({
           instanceId: p.instanceId,
           name: p.alias || p.deviceName,
-          accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true,
+          kidName: p.hasKid === false ? '' : (p.kidName || ''),
+          accepting: p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true && p.hasKid !== false,
           away: p.away === true,
         })),
       workState: currentWorkState(),
@@ -692,6 +698,7 @@ export function apply(ctx, config) {
     try {
       const p = identity.state.portrait;
       if (!p || p.enabled === false) return;
+      if (!identity.isAdopted()) return; // no kid yet: nothing to learn from
       const every = Math.max(1, Number(p.summarizeEveryDays) || 7) * 86400000;
       if (Date.now() - (Number(p.updatedAt) || 0) < every) return;
       await summarizePortraitNow({ manual: false });
@@ -703,6 +710,7 @@ export function apply(ctx, config) {
   /** Periodic scheduler: auto-return an auto visit when due; otherwise send the pet out after a quiet idle period. */
   async function autoRoamTick() {
     if (autoTickBusy) return;
+    if (!identity.isAdopted()) return; // no kid yet: nothing to let out
     const now = Date.now();
     const visits = Object.entries(identity.state.outgoingVisits || {});
     for (const [migrationId, visit] of visits) {
@@ -753,10 +761,16 @@ export function apply(ctx, config) {
   }
 
   async function sendVisit(peerInstanceId, petIds, options = {}) {
+    if (!identity.isAdopted()) return { ok: false, reason: 'not-adopted' };
     if (identity.state.allowOutgoing === false) return { ok: false, reason: 'outgoing-disabled' };
     if (identity.state.dndEnabled === true) return { ok: false, reason: 'dnd' };
     const peer = identity.state.peers[peerInstanceId];
     if (!peer) return { ok: false, reason: 'unknown-peer' };
+    // Nothing to play with over there before that household adopts a kid.
+    if (peer.hasKid === false) {
+      identity.addReturnNote(peer.alias || peer.deviceName, '那家还没领养孩子，没玩成');
+      return { ok: false, reason: 'no-kid' };
+    }
     // Pre-check the last-known state: if the neighbor's kid is out, don't even leave home.
     if (peer.away === true) {
       identity.addReturnNote(peer.alias || peer.deviceName, 'TA 家的孩子不在家');
@@ -774,7 +788,7 @@ export function apply(ctx, config) {
     // any failure here still proceeds to the visit.
     // Announce where we're going by the neighbor's kid name when known, else the
     // neighbor's nickname / computer name.
-    const farewellName = peer.kidName || peer.alias || peer.deviceName;
+    const farewellName = (peer.hasKid === false ? '' : peer.kidName) || peer.alias || peer.deviceName;
     const leavingId = ids[0];
     try {
       const bye = await chat.farewellLine(farewellName);
@@ -1061,10 +1075,28 @@ export function apply(ctx, config) {
         payload = { ...(await neighborsPayload()), renamed };
         void discovery.probePeers();
       }
+    } else if (method === 'POST' && path === '/adopt') {
+      if (identity.isAdopted()) {
+        payload = { ok: false, reason: 'already-adopted', message: '家里已经有孩子了' };
+      } else {
+        const adopted = identity.adopt(typeof body.name === 'string' ? body.name : '');
+        if (!adopted.ok) {
+          payload = { ...adopted, message: '名字需为 1–24 个字符，且不含控制字符' };
+        } else {
+          const kidName = adopted.pet.name;
+          identity.pushBubble({ petId: adopted.pet.id, kind: 'greet', text: `我是${kidName}！以后就住在你屏幕上啦，带我出去玩玩吧～`, durationMs: 8000 });
+          log('info', `[dsh-desk-kid] adopted kid ${kidName}`);
+          // Neighbors should learn about the new kid right away (name + visitable).
+          void discovery.probePeers();
+          payload = { ...adopted, display: displayPayload() };
+        }
+      }
     } else if (method === 'POST' && path === '/pet/rename') {
       const raw = typeof body.name === 'string' ? body.name : '';
       if (!raw.trim() || /[\x00-\x1f\x7f]/.test(raw) || raw.trim().length > 24) {
         payload = { ok: false, reason: 'bad-request', message: '宠物名字需为 1–24 个字符，且不含控制字符' };
+      } else if (!identity.isAdopted()) {
+        payload = { ok: false, reason: 'not-adopted', message: '先领养一个孩子，再给它起名' };
       } else {
         const name = identity.setLocalPetName(raw);
         payload = { ...(await neighborsPayload()), petName: name };
@@ -1098,6 +1130,9 @@ export function apply(ctx, config) {
       identity.clearKidMemory();
       payload = { ok: true, memory: [] };
     } else if (method === 'POST' && path === '/kid/chat') {
+      if (!identity.isAdopted()) {
+        payload = { ok: false, reason: 'not-adopted', message: '还没有孩子，先在侧栏领养一个' };
+      } else {
       const res = await chat.kidChat(body.text);
       if (res?.ok && res.text) {
         // Let the on-screen kid speak its reply as a bubble too (only if home).
@@ -1105,6 +1140,7 @@ export function apply(ctx, config) {
         if (home.length) identity.pushBubble({ petId: home[0], kind: 'reply', text: res.text, durationMs: 8000 });
       }
       payload = res;
+      }
     } else if (method === 'POST' && path === '/portrait/summarize') {
       payload = await summarizePortraitNow({ manual: true });
     } else if (method === 'POST' && path === '/roam') {
