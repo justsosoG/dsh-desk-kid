@@ -17,6 +17,7 @@
         chatEnabled: true
         autoReply: true
         workLinkEnabled: true
+        updateCheckEnabled: true
         breakReminderMinutes: 45
         nightSleepEnabled: true
         maxChatChars: 80

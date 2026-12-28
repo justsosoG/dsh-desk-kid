@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fork } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createSocket } from 'node:dgram';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -438,5 +439,49 @@ test('the host can send a visiting kid back to its own machine', async () => {
     b.child.kill('SIGTERM');
     rmSync(homeA, { recursive: true, force: true });
     rmSync(homeB, { recursive: true, force: true });
+  }
+});
+
+
+test('at boot the plugin checks for a newer version and the kid announces it', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-e2e-update-'));
+  const port = await freeUdpPort();
+  // Fake "raw package.json" feed; the real one is raw.githubusercontent.com/.../main/package.json.
+  const feedHit = [];
+  const feed = createServer((req, res) => {
+    feedHit.push(req.url);
+    const body = JSON.stringify({ name: 'dsh-desk-kid', version: '9.9.9' });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(body);
+  });
+  await new Promise((r) => feed.listen(0, '127.0.0.1', r));
+  const feedUrl = `http://127.0.0.1:${feed.address().port}/package.json`;
+  const base = { probeIntervalMs: 60000, peerTtlMs: 60000, tailnetImport: false, discoveryIntervalMs: 60000 };
+  const node = spawnNode(home, 'Update', { ...base, pairingPort: port }, {
+    DSH_DESK_KID_UPDATE_FEED: feedUrl,
+    DSH_DESK_KID_UPDATE_DELAY_MS: '100',
+  });
+  try {
+    const ready = await node.ready;
+    assert.equal(ready.ready, true, JSON.stringify(ready.calls));
+    const next = await waitFor(async () => {
+      const r = await call(ready.origin, 'GET', '/dsh-desk-kid/neighbors');
+      return r.body && r.body.update && r.body.update.checkedAt ? r.body : null;
+    }, 5000);
+    assert.ok(next, 'the boot check should have run');
+    assert.equal(feedHit.length, 1, 'exactly one startup request');
+    assert.equal(next.update.latest, '9.9.9');
+    assert.equal(next.update.hasUpdate, true);
+    assert.equal(next.update.error, '');
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    assert.equal(next.update.current, pkg.version, 'compares against this installed package.json version');
+    assert.equal(next.version, pkg.version);
+    // The kid tells the parent via a bubble (fixtures are adopted with a pet at home).
+    const disp = await call(ready.origin, 'GET', '/dsh-desk-kid/display');
+    assert.ok((disp.body.bubbles || []).some((b) => String(b.text).includes('新版本 v9.9.9')), 'bubble announces the update');
+  } finally {
+    node.child.kill('SIGTERM');
+    await new Promise((r) => feed.close(r)).catch(() => {});
+    rmSync(home, { recursive: true, force: true });
   }
 });

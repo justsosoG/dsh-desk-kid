@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { SKINS } from './lib/skins.js';
+import { createUpdater } from './lib/updates.js';
 import { CHARACTERS, characterPack, enabledCharacters, normalizeCharacter } from './lib/characters.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
@@ -233,6 +234,37 @@ export function apply(ctx, config) {
   // adoptGate: a first run shows no kid on screen until the parent adopts one.
   const identity = new IdentityStore(stateFilePath(), legacyStateFilePath(), { adoptGate: true });
   const localIds = () => identity.availableLocalPets().map((p) => p.id);
+  // Version of *this* installed copy; the updater compares it with the repository's
+  // package.json on main. DSH_DESK_KID_UPDATE_FEED / _DELAY_MS exist for tests/mirrors.
+  const packageVersion = (() => {
+    try {
+      return String(JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')).version || '0.0.0');
+    } catch { return '0.0.0'; }
+  })();
+  const updater = createUpdater({
+    currentVersion: packageVersion,
+    feedUrl: process.env.DSH_DESK_KID_UPDATE_FEED || undefined,
+    enabled: cfg.updateCheckEnabled !== false,
+    log,
+  });
+
+  /** Boot-time update check: never blocks startup, never throws, tells the parent via a bubble. */
+  async function checkForUpdates() {
+    const info = await updater.check();
+    log('info', `[dsh-desk-kid] update check: current=${info.current} latest=${info.latest || '?'}${info.hasUpdate ? ' — update available' : ''}${info.error ? ` (${info.error})` : ''}`);
+    if (info.hasUpdate) {
+      const home = localIds();
+      if (home.length) {
+        identity.pushBubble({
+          petId: home[0],
+          kind: 'note',
+          text: `有新版本 v${info.latest} 啦！让${identity.state.parentTitle || '家长'}帮你更新一下吧～`,
+          durationMs: 9000,
+        });
+      }
+    }
+    return info;
+  }
   let discovery;
   let transfer;
   let chat;
@@ -539,6 +571,8 @@ export function apply(ctx, config) {
       .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name, 'zh'));
     return {
       ok: true,
+      version: packageVersion,
+      update: updater.info(),
       self: {
         instanceId: identity.state.instanceId,
         deviceName: identity.state.deviceName,
@@ -1357,6 +1391,12 @@ export function apply(ctx, config) {
           httpPort: roamServer.getPort(),
         });
         log('info', `[dsh-desk-kid] ready: ${identity.state.instanceId}, http=${roamServer.getPort()}, pets=${localIds().join(',')}`);
+        // Update check: a few seconds after ready so it never delays the pet appearing.
+        if (cfg.updateCheckEnabled !== false) {
+          const rawDelay = Number(process.env.DSH_DESK_KID_UPDATE_DELAY_MS);
+          const delay = Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : 6000;
+          setTimeout(() => { void checkForUpdates(); }, delay).unref?.();
+        }
       } catch (error) {
         writeBootStatus(identity.file, { ok: false, error: String(error?.message || error) });
         log('warn', `[dsh-desk-kid] boot failed: ${error?.message || error}`);

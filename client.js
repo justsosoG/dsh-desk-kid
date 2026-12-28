@@ -1106,9 +1106,23 @@ window.__ModuleLoader__.load({
           ? h('div', { style: S.muted }, '还没有发现邻居：请确认另一台机器也安装并启用了 dsh-desk-kid，且两台机器在同一局域网。')
           : neighbors.map(renderNeighbor));
 
+      // Startup update check (host: /neighbors.update): show a notice card + version when
+      // the repository's package.json is newer than this installed copy.
+      const updateInfo = data.update && typeof data.update === 'object' ? data.update : null;
+      const versionText = data.version || (updateInfo && updateInfo.current) || '';
+      const updateCard = updateInfo && updateInfo.hasUpdate
+        ? h('div', { style: S.card },
+            h('div', { style: S.row },
+              h('span', { style: S.subTitle }, '发现新版本'),
+              h('span', { style: S.badgeWarn }, 'v' + updateInfo.current + ' → v' + updateInfo.latest)),
+            h('div', { style: S.muted }, '在 DSH 的「插件」页把「谁家小孩」更新（或重新安装）一次即可；也可以让 agent 执行：用 plugin_manager 重新安装 github:justsosoG/dsh-desk-kid。'),
+            h('div', { style: S.muted }, '更新只替换插件代码，不会动孩子：名字、记忆、手账都在本机文件里。'))
+        : null;
+
       const header = h('div', { style: S.header },
         h('h2', { style: S.title }, '谁家小孩'),
-        h('span', { style: S.badgeGo }, '共 ' + data.total + ' 位邻居 · ' + data.onlineCount + ' 位在线'));
+        h('span', { style: S.badgeGo }, '共 ' + data.total + ' 位邻居 · ' + data.onlineCount + ' 位在线'),
+        versionText ? h('span', { style: S.muted }, 'v' + versionText) : null);
 
       // Nothing to configure until there is a kid in the house.
       if (data.self && data.self.adopted === false) {
@@ -1126,6 +1140,7 @@ window.__ModuleLoader__.load({
           header,
           message ? h('div', { style: S.ok }, message) : null,
           error ? h('div', { style: S.err }, error) : null,
+          updateCard,
           adoptCard,
           neighborCard);
       }
@@ -1135,6 +1150,7 @@ window.__ModuleLoader__.load({
         header,
         message ? h('div', { style: S.ok }, message) : null,
         error ? h('div', { style: S.err }, error) : null,
+        updateCard,
         selfCard,
         personaCard,
         switchesCard,
