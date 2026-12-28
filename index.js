@@ -715,7 +715,8 @@ export function apply(ctx, config) {
       // When the native desktop helper is running it owns the visuals; the in-page overlay stays hidden.
       desktopActive: helperActive,
       // Data for the native pet's right-click "出去玩" submenu.
-      canGoOut: identity.state.allowOutgoing !== false && !dnd && localIds().length > 0,
+      // Cannot go out while a guest is here — the sidebar already reads 有朋友在家做客.
+      canGoOut: identity.state.allowOutgoing !== false && !dnd && localIds().length > 0 && (identity.state.guests || []).length === 0,
       // Known neighbours (online or not): the sidebar only offers "邀请邻居" when this
       // is 0, so an offline friend still reads as "出门" rather than "去邀请邻居".
       knownNeighbors: Object.keys(identity.state.peers || {}).length,
@@ -846,6 +847,7 @@ export function apply(ctx, config) {
     if (identity.state.autoRoam !== true) return;
     if (identity.state.allowOutgoing === false || identity.state.dndEnabled === true) return;
     if (visits.length > 0) return;
+    if ((identity.state.guests || []).length > 0) return; // host duty: stay home with the guest
     if (currentWorkState() !== 'idle') return;
     const threshold = Math.max(1, Number(identity.state.autoRoamAfterMinutes) || 30) * 60000;
     if (now - lastActivityAt < threshold) return;
@@ -869,6 +871,9 @@ export function apply(ctx, config) {
 
   async function sendVisit(peerInstanceId, petIds, options = {}) {
     if (!identity.isAdopted()) return { ok: false, reason: 'not-adopted' };
+    // Somebody else's kid is visiting us: our own kid stays home (both houses would be
+    // empty otherwise and the guest would be left alone).
+    if ((identity.state.guests || []).length > 0) return { ok: false, reason: 'guests-home' };
     if (identity.state.allowOutgoing === false) return { ok: false, reason: 'outgoing-disabled' };
     if (identity.state.dndEnabled === true) return { ok: false, reason: 'dnd' };
     const peer = identity.state.peers[peerInstanceId];

@@ -460,6 +460,7 @@ ipcMain.on('pet:menu', (event) => {
     'outgoing-disabled': '你关闭了「允许到别人家串门」',
     'incoming-disabled': '对方现在不接待访客',
     'host-away': 'TA 家的孩子不在家，去也碰不上，先不去啦',
+    'guests-home': '家里有客人，得先陪客人玩，等 TA 回家再出门',
     'dnd': '勿扰模式中',
     busy: '对方正在接待其他访客',
     full: '对方客厅已经坐满啦',
@@ -499,6 +500,7 @@ ipcMain.on('pet:menu', (event) => {
   if (entry.pet && !entry.pet.guest) {
     const canGoOut = latestState ? latestState.canGoOut !== false : false;
     const dnd = latestState && latestState.dndEnabled === true;
+    const guestsHere = Boolean(latestState && Array.isArray(latestState.guests) && latestState.guests.length);
     const goVisit = async (neighbor) => {
       try {
         const body = await localAction('/local/roam', { instanceId: neighbor.instanceId });
@@ -514,11 +516,11 @@ ipcMain.on('pet:menu', (event) => {
     const visitSubmenu = neighbors.length
       ? neighbors.map((n) => {
           const blocked = !canGoOut || n.accepting === false || n.away === true;
-          const reason = n.away === true ? '孩子不在家' : dnd ? '勿扰中' : n.accepting === false ? '暂不接待' : '已停止出门';
+          const reason = n.away === true ? '孩子不在家' : guestsHere ? '家里有客人' : dnd ? '勿扰中' : n.accepting === false ? '暂不接待' : '已停止出门';
           return { label: blocked ? `${n.name}（${reason}）` : n.name, enabled: !blocked, click: () => { void goVisit(n); } };
         })
       : [{ label: '附近还没有发现邻居', enabled: false }];
-    if (neighbors.length && !canGoOut) visitSubmenu.push({ type: 'separator' }, { label: dnd ? '当前是勿扰模式' : '你已关闭「允许到别人家串门」', enabled: false });
+    if (neighbors.length && !canGoOut) visitSubmenu.push({ type: 'separator' }, { label: guestsHere ? '家里有客人，先陪客人玩' : dnd ? '当前是勿扰模式' : '你已关闭「允许到别人家串门」', enabled: false });
     template.push({ label: '出去玩', submenu: visitSubmenu });
 
     // Feed the pet: plays the matching original eating animation and bumps affection on the host.

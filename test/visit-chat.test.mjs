@@ -125,3 +125,72 @@ test('a visit auto-starts a free-topic chat and attributes bubbles to the right 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('an opening line that carries [[END]] must not kill the conversation', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'roam-end-opening-'));
+  const host = new IdentityStore(join(home, 'host.json'));
+  const src = new IdentityStore(join(home, 'src.json'));
+  host.state.deviceName = 'Mac-B';
+  src.state.deviceName = 'Mac-A';
+  host.state.localPets[0].name = '大肥鱼';
+  src.state.localPets[0].name = '小蓝';
+  const key = derivePeerKey(host.state.kxPriv, src.state.kxPub);
+  const seenHost = [];
+  const seenSrc = [];
+  // The host's model "ends" its opening line, like a weak model sometimes does.
+  const servicesHost = {
+    llm: fakeLlm(seenHost, ['欢迎来我家玩！[[END]]', '那我们继续聊呀～']),
+    agentDefaultModel: { currentSelection: () => ({ provider: 'a6', model: 'm-host' }) },
+  };
+  const servicesSrc = {
+    llm: fakeLlm(seenSrc, ['哇我没见过，不过我家键盘缝里好像藏了颗糖～']),
+    agentDefaultModel: { currentSelection: () => ({ provider: 'a6', model: 'm-src' }) },
+  };
+  const chatHost = createChat({ identity: host, config: normalizeConfig({ chatEnabled: true }), ctx: { get: (k) => servicesHost[k] } });
+  const chatSrc = createChat({ identity: src, config: normalizeConfig({ chatEnabled: true }), ctx: { get: (k) => servicesSrc[k] } });
+  const serverFor = (chat) => createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', async () => {
+      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      await chat.receive(msg, key, { alreadyVerified: true });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  const hostServer = serverFor(chatHost);
+  const srcServer = serverFor(chatSrc);
+  await new Promise((r) => hostServer.listen(0, '127.0.0.1', r));
+  await new Promise((r) => srcServer.listen(0, '127.0.0.1', r));
+  const hostAddr = `127.0.0.1:${hostServer.address().port}`;
+  const srcAddr = `127.0.0.1:${srcServer.address().port}`;
+  host.upsertPeer({ instanceId: src.state.instanceId, deviceName: 'Mac-A', addresses: [srcAddr] }, key, Date.now(), { kxPub: src.state.kxPub });
+  src.upsertPeer({ instanceId: host.state.instanceId, deviceName: 'Mac-B', addresses: [hostAddr] }, key, Date.now(), { kxPub: host.state.kxPub });
+  const guestId = 'guest-src-main';
+  host.state.guests = [{ id: guestId, name: 'Mac-A的小蓝', originalName: '小蓝', originalId: 'main', kind: 'whale', color: '#5bb8e6', fromInstanceId: src.state.instanceId, fromName: 'Mac-A' }];
+  host.state.incomingVisits = { active: true, visits: { m1: { migrationId: 'm1', sourceInstanceId: src.state.instanceId, sourceName: 'Mac-A', guestIds: [guestId], petIds: ['main'], startedAt: Date.now() } }, guestIds: [guestId], petIds: ['main'], count: 1, sourceName: 'Mac-A' };
+  src.state.outgoingVisits = { m1: { peerInstanceId: host.state.instanceId, peerName: 'Mac-B', petIds: ['main'], guestIds: [guestId], startedAt: Date.now() } };
+  try {
+    const started = await chatHost.startConversation(src.state.instanceId, { mode: 'visit', turns: 4, migrationId: 'm1' });
+    assert.equal(started.ok, true);
+    // The marker is stripped from the bubble and the thread is reported open.
+    assert.equal(started.opening, '欢迎来我家玩！');
+    assert.equal(started.ended, false, 'the opening never ends the conversation');
+    // The opening prompt must not teach the model the end marker at all.
+    assert.doesNotMatch(seenHost[0].system, /\[\[END\]\]/);
+    // Later turns still get the marker instruction so chats can end naturally.
+    const deadline = Date.now() + 10000;
+    while (seenSrc.length < 1 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(seenSrc.length >= 1, 'the visitor still answers an "ended" opening');
+    const deadline2 = Date.now() + 10000;
+    while (seenHost.length < 2 && Date.now() < deadline2) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(seenHost.length, 2, 'the conversation continues past turn 1');
+    assert.match(seenSrc[0].system, /\[\[END\]\]/, 'replies may still end the chat naturally');
+  } finally {
+    hostServer.closeAllConnections?.();
+    srcServer.closeAllConnections?.();
+    await new Promise((r) => hostServer.close(r));
+    await new Promise((r) => srcServer.close(r));
+    rmSync(home, { recursive: true, force: true });
+  }
+});

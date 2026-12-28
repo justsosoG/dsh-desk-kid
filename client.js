@@ -741,6 +741,7 @@ window.__ModuleLoader__.load({
       };
 
       const visit = async (neighbor) => {
+        if (data.incoming && data.incoming.active) { setError('家里有客人，先陪客人玩，等 TA 回家再出门'); return; }
         if (data.policy.dndEnabled) { setError('勿扰模式中，桌宠不会出门'); return; }
         if (!data.policy.allowOutgoing) { setError('你已关闭「允许到别人家串门」，桌宠会留在家里'); return; }
         if (!neighbor.accepting) { setError('「' + neighbor.name + '」现在不接待访客'); return; }
@@ -757,6 +758,7 @@ window.__ModuleLoader__.load({
             'incoming-disabled': '对方现在不接待访客',
             'host-away': 'TA 家的孩子不在家，去也碰不上，先不去啦',
             'guest-here': 'TA 家的孩子正在你家做客，先送 TA 回家再去',
+            'guests-home': '家里有客人，先陪客人玩，等 TA 回家再出门',
             'no-kid': '那家还没领养孩子，等 TA 领养了再去',
             dnd: '当前是勿扰模式，桌宠不会出门',
             full: '对方客厅已经坐满啦（最多 6 只）',
@@ -1054,13 +1056,14 @@ window.__ModuleLoader__.load({
       const renderNeighbor = (n) => {
         const isEditing = Boolean(editing && editing.instanceId === n.instanceId);
         const visiting = busy === 'visit:' + n.instanceId;
-        const blocked = !n.online || !n.accepting || !policy.allowOutgoing || policy.dndEnabled;
+        const guestsHome = Boolean(data.incoming && data.incoming.active);
+        const blocked = !n.online || !n.accepting || !policy.allowOutgoing || policy.dndEnabled || guestsHome;
         const renameBtn = isEditing ? null : h('button', {
           style: S.btn,
           onClick: () => setEditing({ instanceId: n.instanceId, draft: n.customName ? n.name : '' }),
         }, '改名');
-        const goLabel = visiting ? '出发中…' : !n.online ? '离线' : n.hasKid === false ? '还没领养' : n.away ? '孩子不在家' : !n.accepting ? '暂不接待' : policy.dndEnabled ? '勿扰中' : !policy.allowOutgoing ? '已停止出门' : '去 TA 家串门';
-        const goTitle = !n.online ? '对方离线，等 TA 上线后再串门'
+        const goLabel = visiting ? '出发中…' : guestsHome ? '家里有客人' : !n.online ? '离线' : n.hasKid === false ? '还没领养' : n.away ? '孩子不在家' : !n.accepting ? '暂不接待' : policy.dndEnabled ? '勿扰中' : !policy.allowOutgoing ? '已停止出门' : '去 TA 家串门';
+        const goTitle = guestsHome ? '家里有客人，先陪客人玩，等 TA 回家再出门' : !n.online ? '对方离线，等 TA 上线后再串门'
           : n.hasKid === false ? '那家还没有领养孩子，等 TA 领养了再去'
           : n.away ? 'TA 家的孩子也不在家，去了碰不上，等 TA 回来再去'
             : !n.accepting ? '对方关闭了「允许别人来我们家串门」'

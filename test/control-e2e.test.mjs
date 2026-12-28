@@ -485,3 +485,54 @@ test('at boot the plugin checks for a newer version and the kid announces it', a
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('a visit auto-starts a chat on the host, and a host with a guest cannot go out', async () => {
+  const homeA = mkdtempSync(join(tmpdir(), 'roam-e2e-hostchat-a-'));
+  const homeB = mkdtempSync(join(tmpdir(), 'roam-e2e-hostchat-b-'));
+  const portA = await freeUdpPort();
+  const portB = await freeUdpPort();
+  const base = { probeIntervalMs: 60000, peerTtlMs: 60000, tailnetImport: false, discoveryIntervalMs: 60000, autoReply: true };
+  const a = spawnNode(homeA, 'HostA', { ...base, pairingPort: portA });
+  const b = spawnNode(homeB, 'GuestB', { ...base, pairingPort: portB });
+  try {
+    const [readyA, readyB] = await Promise.all([a.ready, b.ready]);
+    assert.equal(readyA.ready && readyB.ready, true);
+    const stateA = JSON.parse(readFileSync(join(homeA, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const stateB = JSON.parse(readFileSync(join(homeB, 'dsh-desk-kid', 'state.json'), 'utf8'));
+    const statusA = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+    const statusB = (await call(readyB.origin, 'GET', '/dsh-desk-kid/status')).body;
+    await sendBeacon(portA, stateB, statusB.httpPort, 'Mac-B');
+    await sendBeacon(portB, stateA, statusA.httpPort, 'Mac-A');
+    const seen = await waitFor(async () => {
+      const r = (await call(readyA.origin, 'GET', '/dsh-desk-kid/neighbors')).body;
+      return (r.neighbors || []).some((n) => n.online) ? r : null;
+    });
+    assert.ok(seen, 'A discovers B');
+
+    // B's kid visits A: A is the host.
+    const visit = await call(readyB.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateA.instanceId });
+    assert.equal(visit.body.ok, true, JSON.stringify(visit.body));
+
+    // 1) The host's own kid starts a conversation on its own (not just the canned greeting).
+    const chat = await waitFor(async () => {
+      const d = (await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body;
+      return (d.travelLog || []).some((e) => e.kind === 'chat' && e.from !== 'Mac-B' && !String(e.text || '').includes('来串门啦')) ? d : null;
+    }, 15000);
+    assert.ok(chat, 'A should auto-start a chat when the guest arrives');
+    const chatLines = chat.travelLog.filter((e) => e.kind === 'chat' && !String(e.text || '').includes('来串门啦'));
+    assert.ok(chatLines.some((e) => e.from === '大肥鱼'), `host kid speaks first: ${JSON.stringify(chatLines.slice(0, 3))}`);
+
+    // 2) While hosting, A cannot send its own kid out, and reports it in the payload.
+    const disp = (await call(readyA.origin, 'GET', '/dsh-desk-kid/display')).body;
+    assert.equal(disp.canGoOut, false, 'canGoOut is false while a guest is home');
+    const refused = await call(readyA.origin, 'POST', '/dsh-desk-kid/roam', { instanceId: stateB.instanceId });
+    assert.equal(refused.body.ok, false);
+    assert.equal(refused.body.reason, 'guests-home');
+    assert.equal((await call(readyA.origin, 'GET', '/dsh-desk-kid/status')).body.localPets.length, 1, 'A kid stayed home');
+  } finally {
+    a.child.kill('SIGTERM');
+    b.child.kill('SIGTERM');
+    rmSync(homeA, { recursive: true, force: true });
+    rmSync(homeB, { recursive: true, force: true });
+  }
+});
