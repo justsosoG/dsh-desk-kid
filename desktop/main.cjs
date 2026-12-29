@@ -15,6 +15,7 @@ const LOCAL_URL = process.env.DSH_DESK_KID_LOCAL_URL || '';
 const LOCAL_TOKEN = process.env.DSH_DESK_KID_LOCAL_TOKEN || '';
 const POSITION_FILE = process.env.DSH_DESK_KID_WINDOW_FILE || '';
 const LOG_FILE = process.env.DSH_DESK_KID_HELPER_LOG || '';
+const CIRCLE_FILE = POSITION_FILE ? path.join(path.dirname(POSITION_FILE), 'play-circle.json') : '';
 const ACTIONS_DIR = path.join(__dirname, '..', 'assets', 'actions');
 let ACTIONS = null;
 try {
@@ -58,6 +59,7 @@ const HEAD = 180;
 const H = 380 + HEAD;
 const PET_SIZE_MIN = 260;
 const PET_SIZE_MAX = 720;
+const CIRCLE_PAD = 10; // transparent margin around the drawn circle ring (px)
 // Visual character bbox inside the window (video top 96 + HEAD, original alpha bbox
 // normalized 0.333..0.667 x, 0.175..0.925 y).
 const CHAR_BOX = { x: 150, y: 138, w: 162, h: 204 };
@@ -81,6 +83,10 @@ let wanderTimer = null;
 let pendingState = null;
 let latestState = null;
 let lastWorkState = '';
+let playCircle = null; // { cx, cy, r } in desktop coordinates; constrains the local kid's auto-walks
+let circlePicker = null; // full-screen "draw a circle" overlay window
+let circlePickerContext = null; // { area, minR } while the overlay is open
+let circleRing = null; // click-through ring drawn on the desktop while a circle exists
 
 function log(line) {
   if (!LOG_FILE) return;
@@ -199,6 +205,245 @@ function pathIsClear(entry, fromX, fromY, toX, toY, others, margin, escape) {
   }
   return true;
 }
+
+// ---- play circle: a drawn fence for automatic wandering ----------------------
+// The circle lives in desktop (DIP) coordinates and is saved next to the pet positions.
+// Only the local kid's automatic walks obey it; guests and manual drags are unrestricted.
+// If the kid is dragged outside, the next automatic walk simply returns her inside.
+
+function charCenterAt(entry, x, y) {
+  const r = charRectAt(entry, x, y);
+  return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
+}
+
+function circleHalfDiagonal(entry) {
+  const r = charRectAt(entry, 0, 0);
+  return 0.5 * Math.hypot(r.w, r.h);
+}
+
+/** Whole character (all four corners of its visual box) inside the circle? */
+function charInsideCircle(entry, x, y, circle) {
+  const c = charCenterAt(entry, x, y);
+  return Math.hypot(c.x - circle.cx, c.y - circle.cy) <= circle.r - circleHalfDiagonal(entry) + 1;
+}
+
+/**
+ * Pick a walk destination for the kid inside the play circle. A circle is convex, so a
+ * straight walk between two points whose character box fits in the circle never crosses
+ * the fence. If the circle is too tight for a free stroll, simply aim for its centre.
+ * Returns {tx, ty} in window coordinates, or null when it is not possible (crowded / too small).
+ */
+function pickCircleTarget(entry, x, y, circle, others, margin, stacked, random = Math.random) {
+  const halfDiag = circleHalfDiagonal(entry);
+  const innerR = circle.r - halfDiag;
+  const c = charCenterAt(entry, x, y);
+  const scale = entry.width / W;
+  const toWindow = (px, py) => ({
+    tx: Math.round(px - (CHAR_BOX.x + CHAR_BOX.w / 2) * scale),
+    ty: Math.round(py - (CHAR_TOP + CHAR_BOX.h / 2) * scale),
+  });
+  const fits = (t) => charInsideCircle(entry, t.tx, t.ty, circle) && pathIsClear(entry, x, y, t.tx, t.ty, others, margin, stacked);
+  if (innerR <= 12) {
+    const center = toWindow(circle.cx, circle.cy);
+    if (Math.abs(center.tx - x) < 2 && Math.abs(center.ty - y) < 2) return null;
+    return fits(center) ? center : null;
+  }
+  const minMove = Math.min(140, innerR * 0.55);
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const angle = random() * Math.PI * 2;
+    const dist = innerR * Math.sqrt(random()) * 0.97;
+    const px = circle.cx + Math.cos(angle) * dist;
+    const py = circle.cy + Math.sin(angle) * dist;
+    if (Math.hypot(px - c.x, py - c.y) < minMove) continue;
+    const t = toWindow(px, py);
+    if (fits(t)) return t;
+  }
+  const center = toWindow(circle.cx, circle.cy);
+  if (Math.hypot(center.tx - x, center.ty - y) < 2) return null;
+  return fits(center) ? center : null;
+}
+
+function loadPlayCircle() {
+  playCircle = null;
+  try {
+    if (!CIRCLE_FILE || !fs.existsSync(CIRCLE_FILE)) return;
+    const parsed = JSON.parse(fs.readFileSync(CIRCLE_FILE, 'utf8'));
+    if (parsed && [parsed.cx, parsed.cy, parsed.r].every((n) => Number.isFinite(Number(n))) && Number(parsed.r) >= 40) {
+      playCircle = { cx: Math.round(Number(parsed.cx)), cy: Math.round(Number(parsed.cy)), r: Math.round(Number(parsed.r)) };
+    }
+  } catch { /* ignore corrupt circle file */ }
+}
+
+function savePlayCircle() {
+  if (!CIRCLE_FILE) return;
+  try {
+    fs.mkdirSync(path.dirname(CIRCLE_FILE), { recursive: true });
+    if (!playCircle) {
+      if (fs.existsSync(CIRCLE_FILE)) fs.unlinkSync(CIRCLE_FILE);
+      return;
+    }
+    const tmp = `${CIRCLE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ cx: playCircle.cx, cy: playCircle.cy, r: playCircle.r }, null, 2), 'utf8');
+    fs.renameSync(tmp, CIRCLE_FILE);
+  } catch { /* ignore */ }
+}
+
+/** Make the local kid(s) take a fresh walk soon — used after drawing/clearing the circle or dragging out. */
+function nudgeLocalPets(delay = 900) {
+  for (const e of windows.values()) {
+    if (!e.pet || e.pet.guest || e.win.isDestroyed()) continue;
+    if (e.walk) stopWalk(e, true);
+    e.nextWalkAt = Date.now() + delay + Math.random() * 600;
+  }
+}
+
+/** Create / move / destroy the click-through ring drawn on the desktop. */
+function syncPlayCircleRing() {
+  if (!playCircle) {
+    if (circleRing && !circleRing.isDestroyed()) { try { circleRing.close(); } catch { /* ignore */ } }
+    circleRing = null;
+    return;
+  }
+  const size = Math.ceil(playCircle.r * 2 + CIRCLE_PAD * 2);
+  const bounds = { x: Math.round(playCircle.cx - size / 2), y: Math.round(playCircle.cy - size / 2), width: size, height: size };
+  if (!circleRing || circleRing.isDestroyed()) {
+    const ring = new BrowserWindow({
+      ...bounds,
+      show: false,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      hasShadow: false,
+      focusable: false,
+      fullscreenable: false,
+      minimizable: false,
+      maximizable: false,
+      enableLargerThanScreen: false,
+      acceptFirstMouse: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
+    });
+    circleRing = ring;
+    try { ring.setAlwaysOnTop(true, 'floating'); } catch { try { ring.setAlwaysOnTop(true); } catch { /* ignore */ } }
+    try { ring.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+    try { ring.setIgnoreMouseEvents(true, { forward: true }); } catch { try { ring.setIgnoreMouseEvents(true); } catch { /* ignore */ } }
+    ring.on('closed', () => { if (circleRing === ring) circleRing = null; });
+    ring.webContents.once('did-finish-load', () => {
+      if (!ring.isDestroyed()) { try { ring.showInactive(); } catch { /* ignore */ } }
+    });
+    ring.loadFile(path.join(__dirname, 'circle-ring.html')).catch(() => {});
+  } else {
+    try { circleRing.setBounds(bounds); } catch { /* ignore */ }
+  }
+}
+
+function clearPlayCircle(notifyEntry) {
+  playCircle = null;
+  savePlayCircle();
+  syncPlayCircleRing();
+  const targets = notifyEntry ? [notifyEntry] : [...windows.values()];
+  for (const e of targets) {
+    if (e && e.pet && !e.pet.guest && !e.win.isDestroyed()) {
+      try { e.win.webContents.send('pet:notice', '活动圈擦掉啦，我又可以到处溜达啦～'); } catch { /* ignore */ }
+    }
+  }
+  nudgeLocalPets(1000);
+  log('play circle cleared');
+}
+
+/** Full-screen overlay on the kid's display: press on the centre, drag out the radius, release to save. */
+function openCirclePicker(entry) {
+  if (!entry || entry.win.isDestroyed()) return;
+  if (circlePicker && !circlePicker.isDestroyed()) { try { circlePicker.focus(); } catch { /* ignore */ } return; }
+  let x = 0; let y = 0;
+  try { [x, y] = entry.win.getPosition(); } catch { return; }
+  const display = displayOf(entry, x, y);
+  const area = display.workArea;
+  const scale = entry.width / W;
+  const halfDiag = 0.5 * Math.hypot(CHAR_BOX.w * scale, CHAR_BOX.h * scale);
+  const minR = Math.ceil(halfDiag + 36);
+  try {
+    for (const e of windows.values()) if (e.walk) stopWalk(e, true);
+  } catch { /* ignore */ }
+  const query = { width: String(area.width), height: String(area.height), minR: String(minR) };
+  if (playCircle) {
+    const lx = playCircle.cx - area.x;
+    const ly = playCircle.cy - area.y;
+    if (lx - playCircle.r >= 0 && ly - playCircle.r >= 0 && lx + playCircle.r <= area.width && ly + playCircle.r <= area.height) {
+      query.x = String(lx); query.y = String(ly); query.r = String(playCircle.r);
+    }
+  }
+  const picker = new BrowserWindow({
+    x: area.x,
+    y: area.y,
+    width: area.width,
+    height: area.height,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    hasShadow: false,
+    focusable: true,
+    fullscreenable: false,
+    minimizable: false,
+    maximizable: false,
+    enableLargerThanScreen: false,
+    acceptFirstMouse: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'circle-preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
+  });
+  circlePicker = picker;
+  circlePickerContext = { area, minR };
+  try { picker.setAlwaysOnTop(true, 'screen-saver'); } catch { try { picker.setAlwaysOnTop(true); } catch { /* ignore */ } }
+  try { picker.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+  picker.once('ready-to-show', () => { try { picker.show(); picker.focus(); } catch { /* ignore */ } });
+  picker.on('closed', () => {
+    if (circlePicker === picker) { circlePicker = null; circlePickerContext = null; }
+    nudgeLocalPets(900);
+  });
+  picker.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); try { picker.close(); } catch { /* ignore */ } }
+  });
+  picker.loadFile(path.join(__dirname, 'circle.html'), { query }).catch(() => {});
+  log(`circle picker opened display=${display.id} area=${area.width}x${area.height} minR=${minR}`);
+}
+
+ipcMain.on('circle:cancel', (event) => {
+  if (!circlePicker || circlePicker.isDestroyed() || circlePicker.webContents !== event.sender) return;
+  try { circlePicker.close(); } catch { /* ignore */ }
+});
+
+ipcMain.on('circle:save', (event, payload) => {
+  if (!circlePicker || circlePicker.isDestroyed() || circlePicker.webContents !== event.sender || !circlePickerContext || !payload) return;
+  const { area, minR } = circlePickerContext;
+  const lx = Number(payload.x); const ly = Number(payload.y); const rr = Number(payload.r);
+  if (![lx, ly, rr].every(Number.isFinite)) return;
+  const maxR = Math.max(0, Math.min(lx, ly, area.width - lx, area.height - ly) - 4);
+  const r = Math.round(Math.min(rr, maxR));
+  if (r < minR) return; // the overlay should never offer this; reject just in case
+  playCircle = { cx: Math.round(area.x + lx), cy: Math.round(area.y + ly), r };
+  savePlayCircle();
+  try { circlePicker.close(); } catch { /* ignore */ }
+  syncPlayCircleRing();
+  nudgeLocalPets(700);
+  for (const e of windows.values()) {
+    if (e.pet && !e.pet.guest && !e.win.isDestroyed()) {
+      try { e.win.webContents.send('pet:notice', '活动圈画好啦，我以后就在圈里溜达～'); } catch { /* ignore */ }
+    }
+  }
+  log(`play circle saved cx=${playCircle.cx} cy=${playCircle.cy} r=${playCircle.r}`);
+});
 
 function createPetWindow(pet, index, rawSize) {
   const petSize = clampPetSize(rawSize);
@@ -440,6 +685,12 @@ ipcMain.on('pet:drag-end', (event) => {
   if (!entry) return;
   entry.dragging = false;
   entry.nextWalkAt = Date.now() + 10000 + Math.random() * 15000;
+  if (playCircle && entry.pet && !entry.pet.guest) {
+    try {
+      const [px, py] = entry.win.getPosition();
+      if (!charInsideCircle(entry, px, py, playCircle)) entry.nextWalkAt = Date.now() + 1200;
+    } catch { /* ignore */ }
+  }
   savePositions();
 });
 
@@ -611,6 +862,11 @@ ipcMain.on('pet:menu', (event) => {
         click: () => { void applySizePreset(size, label); },
       })),
     });
+    template.push({
+      label: playCircle ? '重画活动圈…' : '画活动圈…',
+      click: () => openCirclePicker(entry),
+    });
+    if (playCircle) template.push({ label: '清除活动圈', click: () => clearPlayCircle(entry) });
     template.push({ type: 'separator' });
   }
 
@@ -674,6 +930,7 @@ function stopWalk(entry, save = true) {
 
 function canWalkNow(entry) {
   if (!latestState || entry.dragging || entry.walk || entry.win.isDestroyed()) return false;
+  if (circlePicker && !circlePicker.isDestroyed()) return false; // don't wander while the circle is being drawn
   if (latestState.dndEnabled === true) return false;
   if (latestState.nightSleepEnabled !== false) {
     const hour = new Date().getHours();
@@ -697,20 +954,29 @@ function startWalk(entry) {
   const margin = Math.round(18 * (entry.width / W));
   const stacked = others.some((o) => rectsOverlap(charRectAt(entry, x, y), o, 0));
   let target = null;
-  // Try a few random headings; keep the first one whose whole path is clear.
-  for (let attempt = 0; attempt < 10 && !target; attempt++) {
-    const dir = Math.random() < 0.5 ? -1 : 1;
-    const distance = 140 + Math.random() * 460;
-    let tx = Math.max(minX, Math.min(maxX, Math.round(x + dir * distance)));
-    // At a screen edge: walk the other way instead of standing still.
-    if (Math.abs(tx - x) < 60) tx = Math.max(minX, Math.min(maxX, Math.round(x - dir * distance)));
-    const ty = Math.max(minY, Math.min(maxY, Math.round(y + (Math.random() * 140 - 70))));
-    if (Math.abs(tx - x) < 30 && Math.abs(ty - y) < 10) continue;
-    if (!pathIsClear(entry, x, y, tx, ty, others, margin, stacked)) continue;
-    target = { tx, ty };
+  // A play circle only fences our own kid's automatic wandering. Guests keep roaming
+  // the whole screen, and the parent can still drag the kid anywhere. If the kid is
+  // outside the circle (dragged out, or a new circle was drawn elsewhere), the next
+  // automatic walk simply heads back inside it.
+  const circle = playCircle && entry.pet && !entry.pet.guest ? playCircle : null;
+  if (circle) {
+    target = pickCircleTarget(entry, x, y, circle, others, margin, stacked);
+  } else {
+    // Try a few random headings; keep the first one whose whole path is clear.
+    for (let attempt = 0; attempt < 10 && !target; attempt++) {
+      const dir = Math.random() < 0.5 ? -1 : 1;
+      const distance = 140 + Math.random() * 460;
+      let tx = Math.max(minX, Math.min(maxX, Math.round(x + dir * distance)));
+      // At a screen edge: walk the other way instead of standing still.
+      if (Math.abs(tx - x) < 60) tx = Math.max(minX, Math.min(maxX, Math.round(x - dir * distance)));
+      const ty = Math.max(minY, Math.min(maxY, Math.round(y + (Math.random() * 140 - 70))));
+      if (Math.abs(tx - x) < 30 && Math.abs(ty - y) < 10) continue;
+      if (!pathIsClear(entry, x, y, tx, ty, others, margin, stacked)) continue;
+      target = { tx, ty };
+    }
   }
   if (!target) {
-    // The screen is crowded right now: stay put and try again a little later.
+    // The screen / circle is crowded right now: stay put and try again a little later.
     entry.nextWalkAt = Date.now() + 4000 + Math.random() * 4000;
     return;
   }
@@ -831,7 +1097,10 @@ app.on('window-all-closed', () => { /* keep polling so the pet can return from a
 app.whenReady().then(async () => {
   log('helper starting');
   loadPositions();
+  loadPlayCircle();
+  syncPlayCircleRing();
   await pollHost();
+  if (playCircle) nudgeLocalPets(1800);
   pollTimer = setInterval(pollHost, 800);
   cursorTimer = setInterval(cursorTick, 60);
   wanderTimer = setInterval(wanderTick, 500);
@@ -841,4 +1110,6 @@ app.on('before-quit', () => {
   if (pollTimer) clearInterval(pollTimer);
   if (cursorTimer) clearInterval(cursorTimer);
   if (wanderTimer) clearInterval(wanderTimer);
+  try { if (circlePicker && !circlePicker.isDestroyed()) circlePicker.destroy(); } catch { /* ignore */ }
+  try { if (circleRing && !circleRing.isDestroyed()) circleRing.destroy(); } catch { /* ignore */ }
 });
