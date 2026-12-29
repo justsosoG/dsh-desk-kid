@@ -408,7 +408,7 @@ test('departure ritual: walk to center + say bye before leaving', () => {
   assert.match(main, /state\.departing/);
   assert.match(main, /latestState\.departing\) continue/);
   assert.match(client, /data\.departing/);
-  assert.match(client, /bubble\.kind === 'farewell'/);
+  assert.match(client, /shownBubble\.kind === 'farewell'/);
 });
 
 test('farewell announces the neighbor kid name', () => {

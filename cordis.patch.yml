@@ -6,6 +6,7 @@
       config:
         enabled: true
         desktopEnabled: true
+        autoDownloadElectron: true
         discoveryEnabled: true
         discoveryPort: 7341
         lanPort: 0

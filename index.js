@@ -27,6 +27,7 @@ import { createChat } from './lib/chat.js';
 import { parseParentCommand } from './lib/chat-actions.js';
 import { collectOwnerMessages, summarizeOwnerPortrait } from './lib/portrait.js';
 import { createRoamServer } from './lib/server.js';
+import { ensureElectronRuntime, DEFAULT_ELECTRON_VERSION, DEFAULT_ELECTRON_MIRROR } from './lib/electron-runtime.js';
 
 export const name = 'dsh-desk-kid';
 export const inject = ['webServer'];
@@ -345,6 +346,12 @@ export function apply(ctx, config) {
   let helperStopping = false;
   let helperRestartTimer = null;
   let helperFailures = 0;
+  // Electron runtime auto-provisioning (see lib/electron-runtime.js): downloading in the
+  // background while the in-page pet keeps working, then the native helper starts and the
+  // in-page pet hides so only the single Electron desktop pet is shown.
+  let electronDownloading = false;
+  let electronDownloadError = '';
+  let electronDownloadAttempted = false;
   let lastActivityAt = Date.now();
   let autoTickBusy = false;
   let autoRoamTimer = null;
@@ -815,6 +822,12 @@ export function apply(ctx, config) {
       bubbles: identity.activeBubbles(),
       // When the native desktop helper is running it owns the visuals; the in-page overlay stays hidden.
       desktopActive: helperActive,
+      // Progress/error of the background Electron runtime download (web fallback hint).
+      desktopRuntime: {
+        downloading: electronDownloading,
+        error: electronDownloadError || '',
+        version: String(process.env.DSH_DESK_KID_ELECTRON_VERSION || DEFAULT_ELECTRON_VERSION).trim(),
+      },
       // Data for the native pet's right-click "出去玩" submenu.
       // Cannot go out while a guest is here — the sidebar already reads 有朋友在家做客.
       canGoOut: identity.state.allowOutgoing !== false && !dnd && localIds().length > 0 && (identity.state.guests || []).length === 0,
@@ -1751,6 +1764,48 @@ export function apply(ctx, config) {
     }
   }
 
+  /** Whether the background Electron download may run in this environment. */
+  function canAutoDownloadElectron() {
+    if (electronDownloadAttempted) return false;
+    if (!cfg.desktopEnabled || helperStopping) return false;
+    if (process.env.DSH_DESK_KID_DESKTOP === '0') return false;
+    if (process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD === '0') return false;
+    if (cfg.autoDownloadElectron === false) return false;
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return false;
+    return true;
+  }
+
+  /** Download Electron into $DSH_HOME/electron in the background, then start the helper. */
+  function startElectronAutoDownload() {
+    if (electronDownloading || !canAutoDownloadElectron()) return;
+    electronDownloadAttempted = true;
+    electronDownloading = true;
+    electronDownloadError = '';
+    const version = String(process.env.DSH_DESK_KID_ELECTRON_VERSION || DEFAULT_ELECTRON_VERSION).trim();
+    const mirror = String(process.env.DSH_DESK_KID_ELECTRON_MIRROR || DEFAULT_ELECTRON_MIRROR).trim();
+    log('info', `[dsh-desk-kid] Electron runtime not found; downloading v${version} (${process.platform}-${process.arch}) in the background; the in-page pet stays available`);
+    void ensureElectronRuntime({
+      dshHome: resolveDshHome(),
+      version,
+      mirror,
+      log: (line) => log('info', `[dsh-desk-kid] ${line}`),
+    }).then((res) => {
+      electronDownloading = false;
+      if (res && res.ok) {
+        log('info', `[dsh-desk-kid] Electron runtime ready: ${res.path}; starting desktop helper (the in-page pet will hide)`);
+        lastActivityAt = Date.now();
+        startDesktopHelper();
+      } else {
+        electronDownloadError = String(res?.message || res?.reason || 'failed');
+        log('warn', `[dsh-desk-kid] Electron auto-download failed (${electronDownloadError}); keeping the in-page pet`);
+      }
+    }).catch((error) => {
+      electronDownloading = false;
+      electronDownloadError = String(error?.message || error);
+      log('warn', `[dsh-desk-kid] Electron auto-download error: ${electronDownloadError}; keeping the in-page pet`);
+    });
+  }
+
   /** Launch the lightweight Electron helper that draws the pet on the real desktop. */
   function startDesktopHelper() {
     if (!cfg.desktopEnabled || helperStopping || helperProc) return;
@@ -1759,7 +1814,15 @@ export function apply(ctx, config) {
     if (!roamServer?.getPort?.()) return;
     const electron = resolveElectronBinary();
     if (!electron) {
-      log('warn', '[dsh-desk-kid] desktop helper skipped: Electron runtime not found; using in-page pet');
+      if (!electronDownloadAttempted && canAutoDownloadElectron()) {
+        log('warn', '[dsh-desk-kid] desktop helper waiting for the Electron runtime; using the in-page pet meanwhile');
+        startElectronAutoDownload();
+      } else {
+        const why = electronDownloadError
+          ? ` (${electronDownloadError})`
+          : (electronDownloading ? ' (download in progress)' : (cfg.autoDownloadElectron === false || process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD === '0' ? ' (auto-download disabled)' : ''));
+        log('warn', `[dsh-desk-kid] desktop helper skipped: Electron runtime not found${why}; using in-page pet`);
+      }
       return;
     }
     const env = {
@@ -1843,6 +1906,56 @@ export function apply(ctx, config) {
     let payload;
     if (method === 'GET' && path === '/display') {
       payload = displayPayload();
+    } else if (method === 'GET' && path === '/actions') {
+      try {
+        const manifest = JSON.parse(readFileSync(join(PACKAGE_ASSETS, 'actions', 'index.json'), 'utf8'));
+        payload = {
+          ok: true,
+          clicks: Array.isArray(manifest.clicks) ? manifest.clicks : [],
+          categories: (manifest.categories || []).map((c) => ({ id: String(c.id || ''), actions: Array.isArray(c.actions) ? c.actions : [] })),
+        };
+      } catch {
+        payload = { ok: false, reason: 'not-found' };
+      }
+    } else if (method === 'POST' && path === '/feed') {
+      const food = FOODS[body.food];
+      if (!food) {
+        payload = { ok: false, reason: 'bad-food' };
+      } else {
+        const stats = identity.recordFeed(body.food, food.affection);
+        lastActivityAt = Date.now();
+        payload = { ok: true, food: body.food, anim: food.anim, text: `${food.emoji} ${food.text}`, affection: stats.affection, feedCount: stats.feedCount };
+      }
+    } else if (method === 'POST' && path === '/rest') {
+      lastActivityAt = Date.now();
+      payload = { ok: true, anim: '超大伸懒腰.webm', text: '起来活动活动吧～' };
+    } else if (method === 'POST' && path === '/gift') {
+      const gift = GIFTS[body.gift];
+      const peer = identity.state.peers[body.instanceId];
+      if (!gift) {
+        payload = { ok: false, reason: 'bad-gift' };
+      } else if (!peer) {
+        payload = { ok: false, reason: 'unknown-peer' };
+      } else {
+        let sent = false;
+        try { sent = await chat.sayTo(body.instanceId, `${gift.emoji} ${gift.text}`, { kind: 'gift' }); } catch { sent = false; }
+        if (!sent) {
+          payload = { ok: false, reason: 'unreachable' };
+        } else {
+          identity.bumpFriendship(body.instanceId, { score: 1, giftsSent: 1 });
+          identity.rememberFriend(body.instanceId, { kind: 'gift', text: '我送了' + gift.label + '给' + friendlyPeer(peer) });
+          lastActivityAt = Date.now();
+          payload = { ok: true, text: gift.emoji + ' ' + gift.text, gift: body.gift };
+        }
+      }
+    } else if (method === 'POST' && path === '/game') {
+      try {
+        const result = await chat.playGame(body.instanceId, body.move);
+        lastActivityAt = Date.now();
+        payload = result;
+      } catch {
+        payload = { ok: false, reason: 'internal-error' };
+      }
     } else if (method === 'GET' && path === '/cloud/status') {
       payload = { ok: true, ...cloud.status() };
     } else if (method === 'POST' && path === '/cloud/register') {
@@ -2041,12 +2154,16 @@ export function apply(ctx, config) {
     } else if (method === 'POST' && path === '/guests/send-home') {
       const visits = identity.state.incomingVisits?.visits || {};
       const all = Object.keys(visits);
+      let targets = all;
+      if (typeof body.migrationId === 'string' && body.migrationId) targets = visits[body.migrationId] ? [body.migrationId] : [];
+      else if (typeof body.fromInstanceId === 'string' && body.fromInstanceId) {
+        targets = Object.entries(visits).filter(([, v]) => v && v.sourceInstanceId === body.fromInstanceId).map(([id]) => id);
+      }
       if (!all.length) {
         payload = { ok: false, reason: 'no-guests', message: '家里现在没有客人' };
-      } else if (body.migrationId && !visits[body.migrationId]) {
+      } else if (!targets.length) {
         payload = { ok: false, reason: 'unknown-visit', message: '这位客人已经不在家了' };
       } else {
-        const targets = body.migrationId ? [body.migrationId] : all;
         const results = [];
         for (const id of targets) results.push(await sendGuestHome(id));
         payload = { ok: results.every((r) => r.ok), results, ...(await neighborsPayload()) };

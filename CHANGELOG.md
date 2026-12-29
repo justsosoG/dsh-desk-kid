@@ -2,7 +2,26 @@
 
 本项目的版本变化记录在这里。版本号遵循语义化版本；npm 上的当前发布版本见 [dsh-desk-kid](https://www.npmjs.com/package/dsh-desk-kid)。
 
-> npm 上从 `0.4.4` 直接发布到 `0.9.0`（包含 `0.4.x`～`0.8.1` 的全部改动），再发布 `0.9.1`（含下面 0.9.1～0.9.3 开发改动）；当前版本为 `0.9.1`。
+> npm 上从 `0.4.4` 直接发布到 `0.9.0`（包含 `0.4.x`～`0.8.1` 的全部改动），再发布 `0.9.1`（含下面 0.9.1～0.9.3 开发改动）；当前版本为 `0.9.2`。
+
+## [0.9.2] - 2026-12-29
+
+### 新增
+
+- **Electron 运行时自动下载**：主机检测到没有可用的 Electron 可执行文件时，后台下载官方 Electron 45.5.0（约 115 MB）到 `$DSH_HOME/electron` 并解压；默认镜像 `https://npmmirror.com/mirrors/electron/`，校验 `SHASUMS256.txt`（校验和不匹配会拒绝安装；校验表不可用时跳过校验并记日志）。下载期间网页内桌宠照常可用，`/display` 的 `desktopRuntime` 与网页左下角「桌面小人下载中…」提示进度；下载完成自动启动原生 helper，网页内那只随即隐藏，**只保留 Electron 桌面这一只**。失败只记日志并继续用网页内桌宠。
+  - 配置 `autoDownloadElectron`（默认 true）；环境变量 `DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD=0` 关闭自动下载，`DSH_DESK_KID_ELECTRON_MIRROR` 换镜像，`DSH_DESK_KID_ELECTRON_VERSION` 指定版本，`DSH_DESK_KID_ELECTRON` 指向现成可执行文件（此时不再下载）。
+  - 流式下载 + 25% 进度日志（`roam.log`）；解压使用系统工具（macOS/Linux `unzip`，失败回退 `tar`；Windows `tar` 失败回退 PowerShell `Expand-Archive`），解压后确认可执行文件存在。
+- **网页兜底右键菜单**：网页内桌宠右键弹出主题化菜单，覆盖原生 helper 的主要能力：
+  - 本机宠物：出去玩（在线邻居与不可用原因）、投喂（8 种食物，会真的增加好感并播放对应原版动作）、聊两句、送个小礼物（5 种礼物）、玩游戏（石头/剪刀/布）、休息一下、大小（4 档）、随机来一个、开心跃动、原版全部分类动作与点击回应。
+  - 来访客人：`🏠 送 XX 回家`（按访客来源精准送回）+ 动作点播。
+  - 菜单支持多级「返回」、Esc/点外面关闭、边缘自动避免溢出；不可用项置灰并说明原因；操作结果用气泡提示（失败给出原因）。
+  - 「画/移动/删除活动范围」等桌面专属能力仍只在原生 helper 中提供。
+- 网页桌宠现在也会播放宿主 `forcedAction`（聊天里「吃小鱼干」「休息一下」「随机来一个」等触发的动作）；新增控制端 `GET /actions`、`POST /feed`、`POST /rest`、`POST /gift`、`POST /game`，`/guests/send-home` 支持按 `fromInstanceId` 精准送客。
+
+### 测试
+
+- `npm test` 127/127。新增 `test/electron-runtime.test.mjs`（产物名/路径/校验解析、流式下载、校验和通过/不匹配/缺失、解压失败、已存在跳过、后台下载与 helper 启动接线、网页菜单与单形象接线）与 `test/web-fallback-actions.test.mjs`（双宿主真实路由：动作目录、投喂/休息/大小、送礼/猜拳/聊天、按访客来源送客）；Playwright 真实网页 `client.js` 组件验证 38/38（右键菜单各层级、投喂/串门/送礼/猜拳/聊天/大小/休息/动作分类/随机、Esc/点外关闭、访客送客、桌面 active 时网页形象与菜单消失）。
+- 真实下载验证：在临时 `DSH_HOME` 里实际下载 Electron 45.5.0 darwin-arm64（115.3 MB，约 6.5 秒），`checksum ok`，解压约 3 秒后 `Electron.app/Contents/MacOS/Electron` 存在、`version` 为 45.5.0（临时目录已清理，未动本机现有 `~/.dsh/electron`）。
 
 ## [0.9.1] - 2026-12-29
 

@@ -43,6 +43,26 @@ window.__ModuleLoader__.load({
       drag: 'pet-drag.webm',
       walk: '轻快摇摆舞.webm',
     };
+    // Web-fallback right-click menu data (same catalogues as the native helper menu).
+    const FOOD_MENU = [['fish', '小鱼干'], ['rice', '白米饭'], ['hotpot', '火锅'], ['crab', '大闸蟹'], ['icecream', '冰淇淋'], ['candied', '糖葫芦'], ['watermelon', '西瓜'], ['noodles', '长寿面']];
+    const GIFT_MENU = [['tea', '奶茶'], ['fish', '小鱼干'], ['flower', '小红花'], ['grill', '烤鱼'], ['cheer', '夸夸']];
+    const GAME_MENU = [['rock', '石头 ✊'], ['scissors', '剪刀 ✌️'], ['paper', '布 ✋']];
+    const SIZE_MENU = [['小 320px', 320], ['中 462px', 462], ['大 560px', 560], ['超大 680px', 680]];
+    const MENU_REASON = {
+      'outgoing-disabled': '你关闭了「允许到别人家串门」',
+      'incoming-disabled': '对方现在不接待访客',
+      'host-away': 'TA 家的孩子不在家，去也碰不上，先不去啦',
+      'guests-home': '家里有客人，得先陪客人玩，等 TA 回家再出门',
+      dnd: '勿扰模式中',
+      busy: '对方正在接待其他访客',
+      full: '对方客厅已经坐满啦',
+      unreachable: '连不上对方，可能离线或不在同一网络',
+      'no-pets': '本机桌宠正在串门中',
+      'no-address': '不知道对方地址，等下次心跳再试',
+      'unknown-peer': '邻居信息已过期，请稍后再试',
+      'bad-food': '没有这种食物',
+      'bad-gift': '没有这种礼物',
+    };
 
     async function api(path, method = 'GET', body) {
       const init = { method, headers: {}, credentials: 'same-origin' };
@@ -90,6 +110,19 @@ window.__ModuleLoader__.load({
     const OVERLAY_CSS = [
       '@keyframes dpr-pop{0%{transform:translateY(8px) scale(.9);opacity:0}100%{transform:translateY(0) scale(1);opacity:1}}',
       '.dpr-video{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;background:transparent}',
+      '.dpr-wmenu-backdrop{position:fixed;inset:0;z-index:1101;background:transparent}',
+      '.dpr-wmenu{position:fixed;z-index:1102;min-width:188px;max-width:290px;max-height:calc(100vh - 16px);overflow-y:auto;padding:5px;border-radius:10px;border:.5px solid var(--dsw-alias-border-l2,rgba(0,0,0,.16));background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1c1c1e);box-shadow:0 12px 32px rgba(0,0,0,.22);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB",sans-serif;font-size:13px;line-height:1.35;user-select:none;-webkit-user-select:none}',
+      '.dpr-wmenu-head{display:flex;align-items:center;gap:8px;padding:5px 8px 6px;margin-bottom:3px;border-bottom:.5px solid var(--dsw-alias-border-l1,rgba(0,0,0,.08));color:var(--dsw-alias-label-secondary,#666);font-size:12px}',
+      '.dpr-wmenu-back{border:none;background:none;padding:0;color:var(--dsw-alias-label-secondary,#666);font:inherit;cursor:pointer;white-space:nowrap}',
+      '.dpr-wmenu-back:hover{color:var(--dsw-alias-label-primary,#111)}',
+      '.dpr-wmenu-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dpr-wmenu-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;box-sizing:border-box;padding:6px 9px;border:none;border-radius:7px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;white-space:nowrap}',
+      '.dpr-wmenu-item:hover:not(:disabled){background:var(--dsw-alias-button-floating-hover,#eef0f3)}',
+      '.dpr-wmenu-item:disabled{opacity:.45;cursor:not-allowed}',
+      '.dpr-wmenu-label{min-width:0;overflow:hidden;text-overflow:ellipsis}',
+      '.dpr-wmenu-arrow{flex:none;color:var(--dsw-alias-label-tertiary,#888);font-size:12px}',
+      '.dpr-wmenu-sep{height:1px;margin:4px 6px;background:var(--dsw-alias-border-l1,rgba(0,0,0,.08))}',
+      '.dpr-runtime-pill{position:fixed;left:24px;bottom:24px;z-index:990;font-size:12px;color:#fff;background:rgba(20,34,46,.62);padding:4px 10px;border-radius:999px;pointer-events:none;user-select:none;animation:dpr-pop .25s ease-out}',
     ].join('\n');
 
     /**
@@ -162,7 +195,8 @@ window.__ModuleLoader__.load({
       const layer = { width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none', background: 'transparent', position: 'absolute', inset: 0 };
       return h('div', { style: { width: '100%', height: '100%', position: 'relative' } },
         h('video', {
-          ref: videoRef, className: 'dpr-video', autoPlay: true, muted: true, loop: true, playsInline: true,
+          ref: videoRef, className: 'dpr-video', autoPlay: true, muted: true, loop: props.loop !== false, playsInline: true,
+          onEnded: typeof props.onEnded === 'function' ? () => props.onEnded() : undefined,
           preload: 'auto', 'webkit-playsinline': 'true', 'x5-playsinline': 'true',
           style: { ...layer, filter: coat, opacity: fallback ? 1 : 0.01, ...(fallback ? { mixBlendMode: 'screen' } : {}) },
         }),
@@ -207,13 +241,51 @@ window.__ModuleLoader__.load({
       const [dragging, setDragging] = useState(null);
       const [clickedPet, setClickedPet] = useState(null);
       const [walkingPet, setWalkingPet] = useState(null);
+      const [menu, setMenu] = useState(null); // { petId, x, y, path:[submenu item indexes] }
+      const [action, setAction] = useState(null); // { petId, file, until } one-shot action clip
+      const [notice, setNotice] = useState(null); // { petId, text, until } transient hint bubble
+      const [actionsManifest, setActionsManifest] = useState(null);
       const alive = useRef(true);
       const dragRef = useRef(null);
       const clickTimer = useRef(null);
+      const noticeTimer = useRef(null);
+      const actionTimer = useRef(null);
+      const lastForcedActionId = useRef('');
       const positionsRef = useRef(positions);
       positionsRef.current = positions;
       const dataRef = useRef(null);
       dataRef.current = data;
+
+      const playClip = (petId, file) => {
+        if (!petId || !file) return;
+        const name = String(file);
+        if (actionTimer.current) clearTimeout(actionTimer.current);
+        setAction({ petId, file: name, until: Date.now() + 15000 });
+        actionTimer.current = setTimeout(() => setAction((cur) => (cur && cur.file === name ? null : cur)), 15000);
+      };
+      const notifyPet = (petId, text, ms = 4500) => {
+        if (!petId) return;
+        const duration = Math.max(1200, Number(ms) || 4500);
+        if (noticeTimer.current) clearTimeout(noticeTimer.current);
+        setNotice({ petId, text: String(text || '').slice(0, 220), until: Date.now() + duration });
+        noticeTimer.current = setTimeout(() => setNotice((cur) => (cur && cur.until <= Date.now() ? null : cur)), duration + 120);
+      };
+      const failText = (error) => {
+        const code = error && error.code ? String(error.code) : '';
+        const msg = error && error.message ? String(error.message) : String(error || '操作失败');
+        return MENU_REASON[code] || MENU_REASON[msg] || msg || '操作失败';
+      };
+      const runAction = async (petId, fn, okText) => {
+        try {
+          const res = await fn();
+          if (res && res.ok === false) throw Object.assign(new Error(res.message || res.reason || '失败'), { code: res.reason });
+          if (okText) notifyPet(petId, typeof okText === 'function' ? okText(res) : okText);
+          return res;
+        } catch (error) {
+          notifyPet(petId, '操作失败：' + failText(error));
+          return null;
+        }
+      };
 
       useEffect(() => {
         alive.current = true;
@@ -231,8 +303,38 @@ window.__ModuleLoader__.load({
           stopped = true;
           clearInterval(timer);
           if (clickTimer.current) clearTimeout(clickTimer.current);
+          if (noticeTimer.current) clearTimeout(noticeTimer.current);
+          if (actionTimer.current) clearTimeout(actionTimer.current);
         };
       }, []);
+
+      // Action catalogue for the web-fallback right-click menu (categories + click reactions).
+      useEffect(() => {
+        let stopped = false;
+        api('/actions').then((m) => { if (!stopped && m && m.ok !== false) setActionsManifest(m); }).catch(() => { /* menu still works without the catalogue */ });
+        return () => { stopped = true; };
+      }, []);
+
+      // Chat commands (feed / rest / 点播) queue a one-shot action on the host; the web pet
+      // plays it too, so the fallback isn't a silent downgrade.
+      useEffect(() => {
+        const fa = data && data.forcedAction;
+        if (!fa || !fa.id || !fa.file || fa.id === lastForcedActionId.current) return;
+        lastForcedActionId.current = fa.id;
+        const local = data.localPets && data.localPets[0];
+        if (local) playClip(local.id, fa.file);
+      }, [data]);
+
+      // Once the native helper takes over, the in-page pet disappears; drop any open menu too.
+      useEffect(() => { if (data && data.desktopActive) setMenu(null); }, [data && data.desktopActive]);
+
+      // Esc closes the in-page context menu.
+      useEffect(() => {
+        if (!menu) return undefined;
+        const onKey = (ev) => { if (ev.key === 'Escape') setMenu(null); };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+      }, [menu]);
 
       // Give newly seen pets the original top-right default spot; keep dragged spots inside the window.
       useEffect(() => {
@@ -405,6 +507,65 @@ window.__ModuleLoader__.load({
         return () => { if (raf) cancelAnimationFrame(raf); };
       }, [data?.departing?.petId, data?.desktopActive]);
 
+      // Build the right-click menu tree for one pet from the latest /display data.
+      const buildMenu = (pet) => {
+        const neighbors = (data.neighbors || []).filter((n) => n && n.instanceId);
+        const noNeighbor = [{ label: '附近还没有发现邻居', disabled: true }];
+        const playback = () => {
+          const allFiles = [];
+          for (const c of (actionsManifest && actionsManifest.categories) || []) for (const f of c.actions || []) allFiles.push(f);
+          for (const f of (actionsManifest && actionsManifest.clicks) || []) allFiles.push(f);
+          const rows = [
+            { label: '随机来一个', onClick: () => { if (!allFiles.length) { notifyPet(pet.id, '动作列表还没加载好，稍后再试～'); return; } playClip(pet.id, allFiles[Math.floor(Math.random() * allFiles.length)]); } },
+            { label: '开心跃动', onClick: () => playClip(pet.id, '点击回应-开心跃动.webm') },
+          ];
+          if (actionsManifest) {
+            rows.push({ separator: true });
+            for (const c of actionsManifest.categories || []) {
+              rows.push({ label: c.id, submenu: (c.actions || []).map((file) => ({ label: String(file).replace(/\.webm$/i, ''), onClick: () => playClip(pet.id, file) })) });
+            }
+            if (Array.isArray(actionsManifest.clicks) && actionsManifest.clicks.length) {
+              rows.push({ separator: true });
+              rows.push({ label: '点击回应', submenu: actionsManifest.clicks.map((file) => ({ label: String(file).replace(/^点击回应-/, '').replace(/\.webm$/i, ''), onClick: () => playClip(pet.id, file) })) });
+            }
+          }
+          return rows;
+        };
+        if (pet.guest) {
+          return [
+            { label: '🏠 送 ' + (pet.name || '小客人') + ' 回家', onClick: () => { void runAction(pet.id, () => api('/guests/send-home', 'POST', { fromInstanceId: pet.fromInstanceId || '' }), (pet.name || '小客人') + ' 回家啦，路上小心～'); } },
+            { separator: true },
+            ...playback(),
+          ];
+        }
+        const canGoOut = data.canGoOut !== false;
+        const guestsHere = (data.guests || []).length > 0;
+        const dnd = data.dndEnabled === true;
+        const visitItems = neighbors.length ? neighbors.map((n) => {
+          const blocked = !canGoOut || n.accepting === false || n.away === true;
+          const reason = n.away ? '孩子不在家' : guestsHere ? '家里有客人' : dnd ? '勿扰中' : n.accepting === false ? '暂不接待' : '已停止出门';
+          return {
+            label: blocked ? n.name + '（' + reason + '）' : n.name,
+            disabled: blocked,
+            onClick: () => { void runAction(pet.id, () => api('/roam', 'POST', { instanceId: n.instanceId }), '出发去「' + n.name + '」家啦～'); },
+          };
+        }) : noNeighbor;
+        if (neighbors.length && !canGoOut) {
+          visitItems.push({ separator: true }, { label: guestsHere ? '家里有客人，先陪客人玩' : dnd ? '当前是勿扰模式' : '你已关闭「允许到别人家串门」', disabled: true });
+        }
+        return [
+          { label: '出去玩', submenu: visitItems },
+          { label: '投喂', submenu: FOOD_MENU.map(([key, label]) => ({ label, onClick: () => { void (async () => { const res = await runAction(pet.id, () => api('/feed', 'POST', { food: key }), null); if (res && res.anim) playClip(pet.id, res.anim); if (res && res.text) notifyPet(pet.id, res.text, 4500); })(); } })) },
+          { label: '聊两句', submenu: neighbors.length ? neighbors.map((n) => ({ label: n.name, onClick: () => { void runAction(pet.id, () => api('/chat', 'POST', { instanceId: n.instanceId }), (r) => (r && r.model && r.model.available ? '已和「' + n.name + '」聊起来啦（用 ' + r.model.provider + '/' + r.model.model + '）～' : '已和「' + n.name + '」聊起来啦（未配置模型，用内置台词）～')); } })) : noNeighbor },
+          { label: '送个小礼物', submenu: neighbors.length ? neighbors.map((n) => ({ label: n.name, submenu: GIFT_MENU.map(([key, label]) => ({ label, onClick: () => { void runAction(pet.id, () => api('/gift', 'POST', { instanceId: n.instanceId, gift: key }), '已把' + label + '送给「' + n.name + '」，等 TA 回礼吧～'); } })) })) : noNeighbor },
+          { label: '玩游戏', submenu: neighbors.length ? neighbors.map((n) => ({ label: n.name, submenu: GAME_MENU.map(([key, label]) => ({ label, onClick: () => { void runAction(pet.id, () => api('/game', 'POST', { instanceId: n.instanceId, move: key }), null); } })) })) : noNeighbor },
+          { label: '休息一下', onClick: () => { playClip(pet.id, '超大伸懒腰.webm'); notifyPet(pet.id, '起来活动活动吧～'); } },
+          { label: '大小', submenu: SIZE_MENU.map(([label, size]) => ({ label, onClick: () => { void runAction(pet.id, () => api('/appearance', 'POST', { petSize: size }), '大小已经调成 ' + label + ' 啦～'); } })) },
+          { separator: true },
+          ...playback(),
+        ];
+      };
+
       const startDrag = (petId) => (ev) => {
         if (ev.button !== undefined && ev.button !== 0) return;
         ev.preventDefault();
@@ -463,16 +624,23 @@ window.__ModuleLoader__.load({
           nodes.push(h('div', { key: 'away', style: { position: 'fixed', right: '24px', bottom: '24px', zIndex: 990, fontSize: '12px', color: '#fff', background: 'rgba(20,34,46,.62)', padding: '4px 10px', borderRadius: '999px', animation: 'dpr-pop .25s ease-out', pointerEvents: 'none', userSelect: 'none' } }, '去「' + away.peerName + '」家串门啦'));
         }
       }
+      if (data.desktopRuntime && data.desktopRuntime.downloading) {
+        nodes.push(h('div', { key: 'runtime-pill', className: 'dpr-runtime-pill' }, '桌面小人下载中…（网页模式可先用）'));
+      }
       const dims = overlayDims(data.petSize);
       for (const p of pets) {
         const mine = bubbles.filter((b) => b.petId === p.id).sort((a, b) => a.createdAt - b.createdAt);
         const bubble = mine.length ? mine[mine.length - 1] : null;
+        const noticeHere = notice && notice.petId === p.id && notice.until > now ? notice.text : '';
+        const shownBubble = noticeHere ? { text: noticeHere, kind: 'notice' } : bubble;
+        const isAction = Boolean(action && action.petId === p.id && action.until > now);
         const pos = positions[p.id] || { x: 4, y: 4 };
         const isDragging = dragging === p.id;
         let anim = ANIM.idle;
         if (isDragging) anim = ANIM.drag;
-        else if (clickedPet === p.id || (bubble && (bubble.kind === 'greet' || bubble.kind === 'note' || bubble.kind === 'farewell'))) anim = ANIM.wave;
-        else if (bubble && bubble.kind === 'reply') anim = ANIM.happy;
+        else if (isAction) anim = action.file;
+        else if (clickedPet === p.id || (shownBubble && (shownBubble.kind === 'greet' || shownBubble.kind === 'note' || shownBubble.kind === 'farewell' || shownBubble.kind === 'notice'))) anim = ANIM.wave;
+        else if (shownBubble && shownBubble.kind === 'reply') anim = ANIM.happy;
         else if (walkingPet === p.id) anim = ANIM.walk;
         const labelStyle = { fontSize: '12px', fontWeight: 600, color: '#fff', background: 'rgba(20,34,46,.78)', padding: '2px 9px', borderRadius: '999px', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', pointerEvents: 'none', marginTop: '-4px' };
         const bubbleStyle = { maxWidth: '340px', background: '#fff', color: '#16324a', borderRadius: '12px', padding: '9px 13px', fontSize: '16px', lineHeight: 1.5, boxShadow: '0 4px 14px rgba(0,0,0,.18)', marginBottom: '4px', animation: 'dpr-pop .25s ease-out', wordBreak: 'break-word', pointerEvents: 'none' };
@@ -489,12 +657,70 @@ window.__ModuleLoader__.load({
           onPointerMove: moveDrag,
           onPointerUp: endDrag,
           onPointerCancel: endDrag,
-          onContextMenu: (ev) => ev.preventDefault(),
-          title: '按住拖动，可以放到任意位置',
+          onContextMenu: (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            setMenu({ petId: p.id, x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0, path: [] });
+          },
+          title: '按住拖动，可以放到任意位置；右键打开菜单',
         },
-        bubble ? h('div', { style: bubbleStyle }, bubble.text) : null,
-        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, h(PetCanvas, { key: `${p.id}:${p.species || 'whale'}`, anim, filter: p.skinFilter, species: p.species || 'whale' })),
+        shownBubble ? h('div', { style: bubbleStyle }, shownBubble.text) : null,
+        h('div', { style: { width: dims.w + 'px', height: dims.h + 'px', pointerEvents: 'none', flex: 'none' } }, h(PetCanvas, {
+          key: `${p.id}:${p.species || 'whale'}`,
+          anim,
+          filter: p.skinFilter,
+          species: p.species || 'whale',
+          loop: !isAction,
+          onEnded: isAction ? () => setAction((cur) => (cur && cur.petId === p.id && cur.file === action.file ? null : cur)) : undefined,
+        })),
         h('div', { style: labelStyle }, p.name)));
+      }
+
+      // Web-fallback right-click menu: same capabilities as the native helper menu where
+      // possible (playback categories, feeding, visiting, gifts, rock-paper-scissors, chat,
+      // rest, size, sending a guest home). Desktop-only items (play area) stay native-only.
+      const menuPet = menu ? pets.find((p) => p.id === menu.petId) : null;
+      if (menu && menuPet) {
+        let items = buildMenu(menuPet);
+        const trail = [];
+        for (const idx of menu.path || []) {
+          const node = items[idx];
+          if (!node || !node.submenu) break;
+          trail.push(node.label);
+          items = node.submenu;
+        }
+        const width = window.innerWidth || 1440;
+        const height = window.innerHeight || 900;
+        const left = Math.max(8, Math.min(menu.x, width - 210));
+        const nearBottom = menu.y > height / 2;
+        const panelStyle = nearBottom
+          ? { left: left + 'px', bottom: Math.max(8, height - menu.y) + 'px' }
+          : { left: left + 'px', top: Math.max(8, menu.y) + 'px' };
+        nodes.push(
+          h('div', {
+            key: 'dpr-wmenu-backdrop', className: 'dpr-wmenu-backdrop',
+            onPointerDown: (ev) => { ev.preventDefault(); setMenu(null); },
+            onContextMenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); setMenu(null); },
+          }),
+          h('div', {
+            key: 'dpr-wmenu', className: 'dpr-wmenu', role: 'menu', 'aria-label': '桌宠菜单', style: panelStyle,
+            onPointerDown: (ev) => ev.stopPropagation(),
+            onContextMenu: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
+          },
+          trail.length ? h('div', { className: 'dpr-wmenu-head' },
+            h('button', { type: 'button', className: 'dpr-wmenu-back', onClick: () => setMenu((m) => (m ? { ...m, path: (m.path || []).slice(0, -1) } : m)) }, '← 返回'),
+            h('span', { className: 'dpr-wmenu-title' }, trail[trail.length - 1])) : null,
+          items.map((it, idx) => (it && it.separator
+            ? h('div', { key: 'sep-' + idx, className: 'dpr-wmenu-sep', role: 'separator' })
+            : h('button', {
+                key: 'item-' + idx, type: 'button', role: 'menuitem',
+                className: 'dpr-wmenu-item', disabled: Boolean(it.disabled), title: it.disabled ? it.label : undefined,
+                onClick: () => {
+                  if (it.submenu) { setMenu((m) => (m ? { ...m, path: [...(m.path || []), idx] } : m)); return; }
+                  setMenu(null);
+                  if (typeof it.onClick === 'function') it.onClick();
+                },
+              }, h('span', { className: 'dpr-wmenu-label' }, it.label), it.submenu ? h('span', { className: 'dpr-wmenu-arrow', 'aria-hidden': 'true' }, '›') : null)))));
       }
       return h(React.Fragment, null, h('style', { key: 'dpr-style' }, OVERLAY_CSS), nodes);
     }
