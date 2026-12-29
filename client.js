@@ -1600,6 +1600,13 @@ window.__ModuleLoader__.load({
       '.dpr-adopt:disabled{opacity:.55;cursor:not-allowed}',
       '.dpr-adopt.is-rail{width:36px;height:36px;padding:0;flex:none;font-size:16px}',
       '.dpr-home-msg{font-size:11.5px;line-height:1.4;opacity:.72;text-align:center;overflow-wrap:anywhere}',
+      // Permanent one-line kid status under the action buttons (where is she right now).
+      '.dpr-home-status{display:flex;align-items:flex-start;gap:6px;width:100%;min-width:0;font-size:11.5px;line-height:1.5;color:var(--dsw-alias-label-tertiary,#8a8f98);text-align:left;overflow-wrap:anywhere}',
+      '.dpr-home-status .dpr-home-dot{flex:none;width:6px;height:6px;margin-top:5px;border-radius:50%;background:currentColor}',
+      '.dpr-home-status.tone-home .dpr-home-dot{background:#2e9e63}',
+      '.dpr-home-status.tone-away .dpr-home-dot{background:#e0a458}',
+      '.dpr-home-status.tone-night .dpr-home-dot{background:#7c8aa5}',
+      '.dpr-home-status span{min-width:0}',
       // Kid-chat is a main-area panel (like a session), not a dialog: DSH theme surface,
       // a session-style header, a centered transcript column with plain text left (kid) /
       // right (you), and a docked composer — no colored bubbles.
@@ -1873,6 +1880,40 @@ window.__ModuleLoader__.load({
         onClick: () => { try { layoutRef && layoutRef.selectPanel(PANEL_ID); } catch { /* layout unavailable */ } },
       }, wide ? '跟孩子聊天' : '💬');
 
+      // Where is the kid right now? Shown permanently under the sidebar action buttons.
+      // Uses only /display data (refreshed every 2.5 s); rail mode has no room for text.
+      let statusInfo = null;
+      if (data && data.adopted !== false) {
+        const statusName = data.kidName || '孩子';
+        const awayVisit = away[0] || null;
+        const nowHour = new Date().getHours();
+        const asleep = data.nightSleepEnabled !== false && (nowHour >= 23 || nowHour < 7);
+        if (data.departing && data.departing.targetName) {
+          statusInfo = { tone: 'away', text: statusName + ' · 正要去「' + data.departing.targetName + '」家…' };
+        } else if (awayVisit) {
+          const bits = [statusName + ' · 在「' + (awayVisit.peerName || '邻居') + '」家串门'];
+          const startedAt = Number(awayVisit.startedAt) || 0;
+          if (startedAt > 0) {
+            const mins = Math.max(0, Math.floor((Date.now() - startedAt) / 60000));
+            if (mins < 1) bits.push('刚出门');
+            else if (mins < 60) bits.push('已出门 ' + mins + ' 分钟');
+            else bits.push('已出门 ' + Math.floor(mins / 60) + ' 小时' + (mins % 60 ? ' ' + (mins % 60) + ' 分钟' : ''));
+          }
+          const backAt = Number(awayVisit.autoReturnAt) || 0;
+          if (backAt > Date.now()) {
+            const back = new Date(backAt);
+            bits.push('约 ' + String(back.getHours()).padStart(2, '0') + ':' + String(back.getMinutes()).padStart(2, '0') + ' 自己回家');
+          }
+          if (away.length > 1) bits.push('等 ' + away.length + ' 个');
+          statusInfo = { tone: 'away', text: bits.join(' · ') };
+        } else if (data.dndEnabled) {
+          statusInfo = { tone: 'muted', text: statusName + ' · 在家 · 勿扰中' };
+        } else if (asleep) {
+          statusInfo = { tone: 'night', text: statusName + ' · 在家 · 睡着了' };
+        } else {
+          statusInfo = { tone: 'home', text: statusName + ' · 在家 · ' + (data.desktopActive ? '在桌面上' : '在页面里') };
+        }
+      }
       if (!wide) {
         return h(React.Fragment, null,
           h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\n' + ADOPT_CSS),
@@ -1884,6 +1925,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dpr-home-act' },
           h('div', { className: 'dpr-home-act-children' }, children),
           h('div', { className: 'dpr-home-row' }, goBtn, chatBtn),
+          statusInfo ? h('div', { className: 'dpr-home-status tone-' + statusInfo.tone, role: 'status', 'aria-live': 'polite', title: statusInfo.text }, h('i', { className: 'dpr-home-dot', 'aria-hidden': 'true' }), h('span', null, statusInfo.text)) : null,
           message ? h('div', { className: 'dpr-home-msg' }, message) : null));
     }
 

@@ -753,6 +753,7 @@ export function apply(ctx, config) {
         peerInstanceId: v.peerInstanceId || '',
         peerName: v.peerName || '邻居',
         petIds: v.petIds || [],
+        startedAt: v.startedAt || 0,
         autoReturnAt: v.autoReturnAt || 0,
       })),
       // Pre-departure ritual: helper/overlay walk the kid to screen center + show bye bubble.
