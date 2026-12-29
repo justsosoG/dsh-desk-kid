@@ -99,9 +99,11 @@ test('the host runs parsed actions before falling back to model chat, and the pa
   assert.match(main, /if \(!entry\.pet \|\| entry\.pet\.guest \|\| entry\.win\.isDestroyed\(\)\) continue;/);
   assert.match(main, /entry\.win\.webContents\.send\('pet:forced-action', \{ file: String\(fa\.file \|\| ''\), text: String\(fa\.text \|\| ''\) \}\);/);
   // Chat panel shows where she is visiting and how to call her back.
-  assert.match(client, /meta\.away \? h\('div', \{ className: 'dpr-panel-away' \}, meta\.kidName \+ ' 现在在「' \+ meta\.away \+ '」家串门——对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。'\) : null/);
+  assert.match(client, /meta\.away \? h\('div', \{ className: 'dpr-panel-away' \},/);
+  assert.match(client, /' 现在在「' \+ meta\.away \+ '」家串门' \+ awayMeta/);
+  assert.match(client, /对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。/);
   assert.match(client, /const metaTimer = setInterval\(async \(\) => \{/);
-  assert.match(client, /metaFromDisplay = \(disp, prev\) => \(/);
+  assert.match(client, /const metaFromDisplay = \(disp, prev\) => \{/);
   // No settings/account command is in the parser.
   const actions = readFileSync(new URL('../lib/chat-actions.js', import.meta.url), 'utf8');
   for (const forbidden of ["type: 'cloud", "type: 'adopt", "type: 'policy", "type: 'persona"]) assert.equal(actions.includes(forbidden), false, forbidden);

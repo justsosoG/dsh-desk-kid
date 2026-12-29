@@ -1374,6 +1374,11 @@ window.__ModuleLoader__.load({
           tk
             ? 'Token：共 ' + fmtN(tk.totalTokens) + '（入 ' + fmtN(tk.inputTokens) + ' / 出 ' + fmtN(tk.outputTokens) + '）· ' + fmtN(tk.calls) + ' 次 · 上一次 ' + fmtTime(tk.lastAt)
             : 'Token：还没和 TA 聊过天');
+        const fm = n.friendMemory && Array.isArray(n.friendMemory.facts) && n.friendMemory.facts.length ? n.friendMemory : null;
+        const memoryLine = fm
+          ? h('div', { style: S.muted, title: '孩子和「' + n.name + '」一起经历过的小事；下次见面聊天时会自然想起（不会编造）' },
+              '共同回忆：' + fm.facts.slice(-3).map((x) => x.text).join('；'))
+          : null;
         return h('div', { key: n.instanceId, style: S.card },
           h('div', { style: S.row },
             h('div', { style: S.nameRow },
@@ -1391,7 +1396,8 @@ window.__ModuleLoader__.load({
               n.online ? h('button', { style: S.btn, disabled: busy === 'chat:' + n.instanceId, onClick: () => chatWith(n) }, busy === 'chat:' + n.instanceId ? '发起中…' : '聊两句') : null,
               goBtn)),
           renderEditRow(n),
-          tokenLine);
+          tokenLine,
+          memoryLine);
       };
 
       const neighborCard = h('div', { style: S.card },
@@ -1607,6 +1613,9 @@ window.__ModuleLoader__.load({
       '.dpr-home-status.tone-away .dpr-home-dot{background:#e0a458}',
       '.dpr-home-status.tone-night .dpr-home-dot{background:#7c8aa5}',
       '.dpr-home-status span{min-width:0}',
+      '.dpr-home-status.is-clickable{cursor:pointer}',
+      '.dpr-home-status.is-clickable:hover{color:var(--dsw-alias-label-secondary)}',
+      '.dpr-home-status .dpr-home-more{flex:none;margin-left:auto;padding-left:4px;font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}',
       // Kid-chat is a main-area panel (like a session), not a dialog: DSH theme surface,
       // a session-style header, a centered transcript column with plain text left (kid) /
       // right (you), and a docked composer — no colored bubbles.
@@ -1615,7 +1624,15 @@ window.__ModuleLoader__.load({
       '.dpr-panel-back{display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13.5px;cursor:pointer;padding:4px 8px;border-radius:var(--dsw-radius-sm)}',
       '.dpr-panel-back:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}',
       '.dpr-panel-title{font-weight:600;font-size:15px;line-height:22px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-      '.dpr-panel-away{padding:8px 18px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:1.6}',
+      '.dpr-panel-away{padding:9px 18px 10px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:1.6}',
+      '.dpr-away-head{color:var(--dsw-alias-label-secondary)}',
+      '.dpr-away-now{display:flex;align-items:center;gap:6px;margin-top:5px;font-size:12.5px;color:var(--dsw-alias-label-primary)}',
+      '.dpr-away-pulse{flex:none;width:6px;height:6px;border-radius:50%;background:#e0a458}',
+      '.dpr-away-lines{margin-top:5px;display:flex;flex-direction:column;gap:2px;max-height:128px;overflow-y:auto}',
+      '.dpr-away-line{font-size:12px;line-height:1.55;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}',
+      '.dpr-away-line b{font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.dpr-away-empty{margin-top:4px;font-size:12px;color:var(--dsw-alias-label-tertiary)}',
+      '.dpr-away-hint{margin-top:4px;font-size:11.5px;line-height:1.55;color:var(--dsw-alias-label-tertiary)}',
       '.dpr-panel-spacer{flex:1 1 auto}',
       '.dpr-panel-clear{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;cursor:pointer;padding:4px 8px;border-radius:var(--dsw-radius-sm)}',
       '.dpr-panel-clear:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}',
@@ -1644,14 +1661,19 @@ window.__ModuleLoader__.load({
       const [msgs, setMsgs] = useState([]);
       const [draft, setDraft] = useState('');
       const [sending, setSending] = useState(false);
-      const [meta, setMeta] = useState({ kidName: '大肥鱼', parentTitle: '家长', away: '' });
+      const [meta, setMeta] = useState({ kidName: '大肥鱼', parentTitle: '家长', away: '', awayVisit: null, activity: null });
       const logRef = useRef(null);
       const taRef = useRef(null);
-      const metaFromDisplay = (disp, prev) => ({
-        kidName: (disp && disp.kidName) || (prev && prev.kidName) || '大肥鱼',
-        parentTitle: (disp && disp.parentTitle) || (prev && prev.parentTitle) || '家长',
-        away: disp && Array.isArray(disp.away) && disp.away[0] ? (disp.away[0].peerName || '邻居') : '',
-      });
+      const metaFromDisplay = (disp, prev) => {
+        const av = disp && Array.isArray(disp.away) && disp.away[0] ? disp.away[0] : null;
+        return {
+          kidName: (disp && disp.kidName) || (prev && prev.kidName) || '大肥鱼',
+          parentTitle: (disp && disp.parentTitle) || (prev && prev.parentTitle) || '家长',
+          away: av ? (av.peerName || '邻居') : '',
+          awayVisit: av ? { startedAt: Number(av.startedAt) || 0, autoReturnAt: Number(av.autoReturnAt) || 0 } : null,
+          activity: (disp && disp.visitActivity) || null,
+        };
+      };
 
       useEffect(() => {
         let stopped = false;
@@ -1661,7 +1683,7 @@ window.__ModuleLoader__.load({
             if (stopped) return;
             if (mem && Array.isArray(mem.memory)) setMsgs(mem.memory.slice(-80));
             if (disp) setMeta(metaFromDisplay(disp, null));
-            else if (mem) setMeta({ kidName: mem.kidName || '大肥鱼', parentTitle: mem.parentTitle || '家长', away: '' });
+            else if (mem) setMeta({ kidName: mem.kidName || '大肥鱼', parentTitle: mem.parentTitle || '家长', away: '', awayVisit: null, activity: null });
           } catch { /* keep last */ }
         };
         load();
@@ -1687,6 +1709,7 @@ window.__ModuleLoader__.load({
           const r = await api('/kid/chat', 'POST', { text });
           if (r && r.ok && r.text) setMsgs((prev) => [...prev, { role: 'kid', text: r.text, at: Date.now() }]);
           else setMsgs((prev) => [...prev, { role: 'kid', text: '（我一时没听清，你再说一次嘛～）', at: Date.now() }]);
+          try { const disp = await api('/display'); if (disp) setMeta((prev) => metaFromDisplay(disp, prev)); } catch { /* ignore */ }
         } catch (e) {
           setMsgs((prev) => [...prev, { role: 'kid', text: '（现在说不上话，等下再聊）', at: Date.now() }]);
         } finally {
@@ -1698,6 +1721,21 @@ window.__ModuleLoader__.load({
         try { await api('/kid/memory/clear', 'POST', {}); setMsgs([]); } catch { /* ignore */ }
       };
       const back = () => { try { layoutRef && layoutRef.selectPanel('conversation'); } catch { /* ignore */ } };
+      // Elapsed/return text for the away card (refreshed by the 4 s display poll).
+      let awayMeta = '';
+      if (meta.awayVisit && meta.awayVisit.startedAt > 0) {
+        const mins = Math.max(0, Math.floor((Date.now() - meta.awayVisit.startedAt) / 60000));
+        awayMeta = mins < 1 ? ' · 刚出门' : ' · 已出门 ' + mins + ' 分钟';
+        if (meta.awayVisit.autoReturnAt > Date.now()) {
+          const at = new Date(meta.awayVisit.autoReturnAt);
+          awayMeta += ' · 约 ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') + ' 自己回家';
+        }
+      }
+      const activity = meta.activity && typeof meta.activity === 'object' ? meta.activity : null;
+      const activityLines = activity && Array.isArray(activity.lines) ? activity.lines.slice(-6) : [];
+      const activityNow = activity && activity.current && activity.current.text
+        ? activity.current.text
+        : (meta.away ? '刚到「' + meta.away + '」家，正在熟悉环境…' : '');
 
       return h('div', { className: 'dpr-panel' },
         h('div', { className: 'dpr-panel-head' },
@@ -1705,7 +1743,16 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dpr-panel-title' }, '和「' + meta.kidName + '」说悄悄话'),
           h('span', { className: 'dpr-panel-spacer' }),
           msgs.length ? h('button', { className: 'dpr-panel-clear', onClick: clearMemory }, '清空记忆') : null),
-        meta.away ? h('div', { className: 'dpr-panel-away' }, meta.kidName + ' 现在在「' + meta.away + '」家串门——对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。') : null,
+        meta.away ? h('div', { className: 'dpr-panel-away' },
+          h('div', { className: 'dpr-away-head' }, meta.kidName + ' 现在在「' + meta.away + '」家串门' + awayMeta),
+          h('div', { className: 'dpr-away-now' }, h('i', { className: 'dpr-away-pulse', 'aria-hidden': 'true' }), h('span', null, activityNow)),
+          activityLines.length
+            ? h('div', { className: 'dpr-away-lines', role: 'log', 'aria-live': 'polite' },
+                activityLines.map((ln, i) => h('div', { key: i, className: 'dpr-away-line' + (ln.role === 'kid' ? ' is-kid' : '') },
+                  h('b', null, (ln.role === 'kid' ? meta.kidName : (ln.name || meta.away)) + '：'),
+                  h('span', null, ln.text))))
+            : h('div', { className: 'dpr-away-empty' }, '刚出门，还没传来动态…'),
+          h('div', { className: 'dpr-away-hint' }, '对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。')) : null,
         h('div', { className: 'dpr-panel-scroll', ref: logRef },
           h('div', { className: 'dpr-panel-col' },
             msgs.length === 0
@@ -1874,6 +1921,7 @@ window.__ModuleLoader__.load({
           setBusy(false);
         }
       };
+      const openChat = () => { try { layoutRef && layoutRef.selectPanel(PANEL_ID); } catch { /* layout unavailable */ } };
       const label = busy ? (isAway ? '正在回家…' : '正在出门…') : title;
       const goBtn = h('button', {
         type: 'button',
@@ -1888,7 +1936,7 @@ window.__ModuleLoader__.load({
         className: 'dpr-home-half' + (wide ? '' : ' is-rail'),
         title: '和' + kidName + '说说话（在主界面像新会话一样打开）',
         'aria-label': '跟孩子聊天',
-        onClick: () => { try { layoutRef && layoutRef.selectPanel(PANEL_ID); } catch { /* layout unavailable */ } },
+        onClick: openChat,
       }, wide ? '跟孩子聊天' : '💬');
 
       // Where is the kid right now? Shown permanently under the sidebar action buttons.
@@ -1910,13 +1958,15 @@ window.__ModuleLoader__.load({
             else if (mins < 60) bits.push('已出门 ' + mins + ' 分钟');
             else bits.push('已出门 ' + Math.floor(mins / 60) + ' 小时' + (mins % 60 ? ' ' + (mins % 60) + ' 分钟' : ''));
           }
+          const liveNow = data.visitActivity && data.visitActivity.current && data.visitActivity.current.text;
+          if (liveNow) bits.push(liveNow);
           const backAt = Number(awayVisit.autoReturnAt) || 0;
           if (backAt > Date.now()) {
             const back = new Date(backAt);
             bits.push('约 ' + String(back.getHours()).padStart(2, '0') + ':' + String(back.getMinutes()).padStart(2, '0') + ' 自己回家');
           }
           if (away.length > 1) bits.push('等 ' + away.length + ' 个');
-          statusInfo = { tone: 'away', text: bits.join(' · ') };
+          statusInfo = { tone: 'away', text: bits.join(' · '), canOpen: true };
         } else if (data.dndEnabled) {
           statusInfo = { tone: 'muted', text: statusName + ' · 在家 · 勿扰中' };
         } else if (asleep) {
@@ -1936,7 +1986,17 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dpr-home-act' },
           h('div', { className: 'dpr-home-act-children' }, children),
           h('div', { className: 'dpr-home-row' }, goBtn, chatBtn),
-          statusInfo ? h('div', { className: 'dpr-home-status tone-' + statusInfo.tone, role: 'status', 'aria-live': 'polite', title: statusInfo.text }, h('i', { className: 'dpr-home-dot', 'aria-hidden': 'true' }), h('span', null, statusInfo.text)) : null,
+          statusInfo ? h('div', {
+            className: 'dpr-home-status tone-' + statusInfo.tone + (statusInfo.canOpen ? ' is-clickable' : ''),
+            role: 'status', 'aria-live': 'polite',
+            title: statusInfo.canOpen ? statusInfo.text + '（点开查看串门动态）' : statusInfo.text,
+            ...(statusInfo.canOpen ? {
+              tabIndex: 0,
+              onClick: openChat,
+              onKeyDown: (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openChat(); } },
+            } : {}),
+          }, h('i', { className: 'dpr-home-dot', 'aria-hidden': 'true' }), h('span', null, statusInfo.text),
+          statusInfo.canOpen ? h('span', { className: 'dpr-home-more', 'aria-hidden': 'true' }, '动态 ›') : null) : null,
           message ? h('div', { className: 'dpr-home-msg' }, message) : null));
     }
 

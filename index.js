@@ -351,6 +351,7 @@ export function apply(ctx, config) {
   const visitChatTimers = new Map(); // migrationId -> timer, so a visit only auto-chats once
   const visitPlayTimers = new Map(); // migrationId -> timer for the periodic little game during a visit
   const visitVersionTimers = new Map(); // migrationId -> timer for the version reminder line
+  const visitWelcomeTimers = new Map(); // migrationId -> timer for the arrival welcome line
   // Set while the kid is doing its pre-departure ritual (walk to center + say bye).
   let departing = null; // { petId, targetName, until }
   let forcedAction = null; // { id, file, text, at } — one-shot animation for the native helper (fed by chat commands)
@@ -531,6 +532,7 @@ export function apply(ctx, config) {
       }
       if (!sent) return { ok: false, reason: 'unreachable' };
       identity.bumpFriendship(payload.instanceId, { score: 1, giftsSent: 1 });
+      identity.rememberFriend(payload.instanceId, { kind: 'gift', text: `我送了${gift.label}给${friendlyPeer(peer)}` });
       lastActivityAt = Date.now();
       return { ok: true, text };
     },
@@ -570,10 +572,19 @@ export function apply(ctx, config) {
       lastActivityAt = Date.now();
       return result;
     },
-    onVisitAccepted: (info) => { resetHostUpgradeReminder(); scheduleVisitChat(info); scheduleVisitPlay(info); scheduleVisitVersionNotice(info); },
+    onVisitAccepted: (info) => { resetHostUpgradeReminder(); scheduleVisitWelcome(info); scheduleVisitChat(info); scheduleVisitPlay(info); scheduleVisitVersionNotice(info); },
     // We are the guest-maker here: the host of the visit asks us to bring our own kid
     // home. Run the normal recall so the pet data comes back through the verified
     // transfer path rather than being deleted on the host.
+    onVisitEnded: (info) => {
+      try {
+        const peer = identity.state.peers[info.sourceInstanceId];
+        identity.rememberFriendVisitEnd(info.sourceInstanceId, {
+          name: peer?.alias || peer?.deviceName || info.sourceName || '邻居',
+          kidName: info.guestKidName || peer?.kidName || '',
+        });
+      } catch { /* memory is bookkeeping only */ }
+    },
     onSendHome: async ({ migrationId }) => {
       const visit = identity.state.outgoingVisits?.[migrationId];
       if (!visit) return { ok: false, reason: 'unknown-visit' };
@@ -615,6 +626,11 @@ export function apply(ctx, config) {
       chatMaxRounds: Number(peer.chatMaxRounds) || 0,
       kidName: peer.hasKid === false ? '' : (peer.kidName || ''),
       version: peer.version || '',
+      friendMemory: (() => {
+        const m = identity.state.friendMemories?.[peer.instanceId];
+        if (!m) return null;
+        return { facts: Array.isArray(m.facts) ? m.facts.slice(-6) : [], visitCount: Number(m.visitCount) || 0, lastVisitAt: Number(m.lastVisitAt) || 0 };
+      })(),
       friendship: {
         score,
         title: friendshipTitle(score),
@@ -833,6 +849,22 @@ export function apply(ctx, config) {
         startedAt: v.startedAt || 0,
         autoReturnAt: v.autoReturnAt || 0,
       })),
+      // Live "what is she doing at the neighbour's house" feed for the parent (local only).
+      visitActivity: (() => {
+        const a = identity.state.visitActivity;
+        if (!a) return null;
+        const activeIds = Object.keys(identity.state.outgoingVisits || {});
+        if (!activeIds.length || !activeIds.includes(a.migrationId)) return null;
+        return {
+          migrationId: a.migrationId,
+          peerName: a.peerName || '邻居',
+          hostKidName: a.hostKidName || '',
+          startedAt: Number(a.startedAt) || 0,
+          updatedAt: Number(a.updatedAt) || 0,
+          current: a.current || null,
+          lines: Array.isArray(a.lines) ? a.lines.slice(-6) : [],
+        };
+      })(),
       // Pre-departure ritual: helper/overlay walk the kid to screen center + show bye bubble.
       departing: departing && Date.now() < departing.until ? { petId: departing.petId, targetName: departing.targetName } : null,
       // One-shot animation requested through chat (feed / rest); the helper plays it once per id.
@@ -1065,6 +1097,13 @@ export function apply(ctx, config) {
     identity.state.travelLog = identity.state.travelLog.slice(0, 200);
     identity.save();
     identity.bumpFriendship(peerInstanceId, { score: 3, visits: 1 });
+    identity.startVisitActivity({
+      migrationId: bundle.migrationId,
+      peerInstanceId,
+      peerName,
+      kidName: bundle.pets[0]?.name || '',
+      hostKidName: farewellName,
+    });
     log('info', `[dsh-desk-kid] visit sent ${bundle.migrationId} -> ${peerName}`);
     void chat.greetNeighbors(peer, bundle.pets[0]?.name || '桌宠');
     scheduleDepartureVersionNotice({
@@ -1074,6 +1113,59 @@ export function apply(ctx, config) {
       hostKidName: farewellName,
     });
     return { ok: true, migrationId: bundle.migrationId, guestIds: result.guestIds };
+  }
+
+  // ---- arrival welcome ----------------------------------------------------------
+  // The host family greets the guest at the door right away (before the auto chat),
+  // so arriving feels like walking into someone's home rather than a silent transfer.
+  function scheduleVisitWelcome(info) {
+    if (!info?.sourceInstanceId || !info?.migrationId) return;
+    if (cfg.chatEnabled === false) return;
+    if (visitWelcomeTimers.has(info.migrationId)) return;
+    const envDelay = Number(process.env.DSH_DESK_KID_WELCOME_DELAY_MS);
+    const delay = Number.isFinite(envDelay) && envDelay >= 0 ? envDelay : 700;
+    const timer = setTimeout(() => {
+      visitWelcomeTimers.delete(info.migrationId);
+      void (async () => {
+        try { await runVisitWelcome(info); } catch (error) { log('debug', `[dsh-desk-kid] arrival welcome failed: ${error?.message || error}`); }
+      })();
+    }, delay);
+    timer.unref?.();
+    visitWelcomeTimers.set(info.migrationId, timer);
+  }
+  async function runVisitWelcome(info) {
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return;
+    if (identity.state.allowIncoming === false || identity.state.dndEnabled === true) return;
+    const guest = (identity.state.guests || []).find((g) => g.fromInstanceId === info.sourceInstanceId);
+    if (!guest) return;
+    const peer = identity.state.peers[info.sourceInstanceId];
+    const ownKidName = identity.state.localPets?.[0]?.name || '大肥鱼';
+    const guestName = guest.name || peer?.kidName || info.sourceName || '小朋友';
+    const line = await chat.visitVoice({
+      mode: 'arrival-welcome',
+      peerName: guestName,
+      otherName: guestName,
+      peerInstanceId: info.sourceInstanceId,
+    });
+    if (!line) return;
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return; // left while generating
+    const home = localIds()[0] || 'main';
+    identity.pushBubble({ petId: home, kind: 'greet', text: line, durationMs: Math.max(6000, Math.min(12000, bubbleDuration(line) + 1000)) });
+    identity.addPostcard({ kind: 'chat', from: ownKidName, fromInstance: identity.state.instanceId, text: line, at: Date.now() });
+    identity.rememberFriend(info.sourceInstanceId, { kind: 'welcome', kidName: guestName, text: `${guestName}来我家玩，我在门口迎接：「${line.slice(0, 70)}」` });
+    if (peer) {
+      try {
+        await chat.send(peer, {
+          t: 'pet.message',
+          kind: 'arrival-welcome',
+          text: line,
+          hostKidName: ownKidName,
+          targetGuestId: guest.id,
+          fromPetId: home,
+          toPetId: 'main',
+        }, { queueOnFailure: false });
+      } catch { /* the live card simply misses the welcome; not fatal */ }
+    }
   }
 
   // ---- cross-household version reminders ---------------------------------------
@@ -1111,6 +1203,7 @@ export function apply(ctx, config) {
       otherVersion: guestVersion,
       otherName: guestName,
       peerName: guestName,
+      peerInstanceId: info.sourceInstanceId,
     });
     if (!line) return;
     if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return; // left while generating
@@ -1152,13 +1245,18 @@ export function apply(ctx, config) {
               otherVersion: hostVersion,
               otherName: hostName,
               peerName: hostName,
+              peerInstanceId: peer.instanceId,
             });
             if (!line) return;
-            await chat.sayAtVisit(peer.instanceId, line, {
+            const sent = await chat.sayAtVisit(peer.instanceId, line, {
               kind: 'version-tip',
               targetGuestId: guestId || '',
               extra: { otherVersion: hostVersion, selfVersion: packageVersion },
             });
+            if (sent) {
+              identity.recordVisitActivity({ role: 'kid', name: identity.state.localPets?.[0]?.name || '我', text: line, kind: 'version-tip', currentKind: 'version-tip', currentText: `正在提醒${hostName}升级版本` });
+              identity.rememberFriend(peer.instanceId, { kind: 'version', kidName: hostName, text: `我提醒${hostName}升级到 v${packageVersion}` });
+            }
           } catch (error) { log('debug', `[dsh-desk-kid] departure version tip failed: ${error?.message || error}`); }
         })();
       }, 3800);
@@ -1166,7 +1264,7 @@ export function apply(ctx, config) {
       visitVersionTimers.set(migrationId, timer);
     } else if (isNewerVersion(hostVersion, packageVersion)) {
       // The host is newer: remember it, and remind our own parent after coming home.
-      identity.state.pendingUpgrade = { hostVersion, guestVersion: packageVersion, hostKidName: hostName, at: Date.now() };
+      identity.state.pendingUpgrade = { hostVersion, guestVersion: packageVersion, hostKidName: hostName, peerInstanceId: peer.instanceId, at: Date.now() };
       identity.save();
     }
   }
@@ -1191,6 +1289,7 @@ export function apply(ctx, config) {
             selfVersion: packageVersion,
             otherVersion: guestVersion,
             otherName: tip.guestName || '好朋友',
+            peerInstanceId: tip.guestInstanceId || '',
           });
           if (!line) return;
           hostUpgradeDone = true;
@@ -1225,6 +1324,7 @@ export function apply(ctx, config) {
         selfVersion: pending.guestVersion,
         otherVersion: pending.hostVersion,
         otherName: pending.hostKidName || '邻居家',
+        peerInstanceId: pending.peerInstanceId || '',
       });
     } catch { line = ''; }
     if (!line) return '';
@@ -1372,6 +1472,8 @@ export function apply(ctx, config) {
         }
       }
       identity.save();
+      identity.rememberFriendVisitEnd(peerInstanceId, { name: peer.alias || peer.deviceName || '邻居', kidName: peer.kidName || '' });
+      identity.clearVisitActivity();
       for (const petId of localIds()) {
         identity.pushBubble({ petId, kind: 'greet', text: '我回来啦～', durationMs: 6000 });
       }
@@ -1470,6 +1572,7 @@ export function apply(ctx, config) {
           mode: 'recall',
           parentMessage: parentText,
           peerName: hostKidNameFor(awayVisits[0][1]),
+          peerInstanceId: awayVisits[0][1].peerInstanceId,
         });
         if (spoken) {
           const sent = await Promise.all(awayVisits.map(([, visit]) => chat.sayAtVisit(visit.peerInstanceId, spoken, {
@@ -1477,6 +1580,9 @@ export function apply(ctx, config) {
             targetGuestId: (visit.guestIds || [])[0] || '',
           }).catch(() => false)));
           lineSent = sent.some(Boolean);
+          if (lineSent) {
+            identity.recordVisitActivity({ role: 'kid', name: identity.state.localPets?.[0]?.name || '我', text: spoken, kind: 'recall', currentKind: 'recall', currentText: '正在道别回家' });
+          }
         }
       } catch (error) { log('warn', `[dsh-desk-kid] visit goodbye line failed: ${error?.message || error}`); }
       if (lineSent) await new Promise((resolve) => setTimeout(resolve, voiceGraceMs(spoken)));
@@ -1496,6 +1602,7 @@ export function apply(ctx, config) {
           parentMessage: parentText,
           content: action.content,
           peerName: hostKidNameFor(visit),
+          peerInstanceId: visit.peerInstanceId,
         });
       } catch (error) { log('warn', `[dsh-desk-kid] relay line failed: ${error?.message || error}`); }
       if (!line) return { handled: true, reply: '呜…我不知道该怎么转告，等会儿再说好吗？' };
@@ -1507,6 +1614,18 @@ export function apply(ctx, config) {
         });
       } catch { sent = false; }
       if (!sent) return { handled: true, reply: '呜…「' + house + '」那边现在没回应，话没带到…' };
+      identity.recordVisitActivity({
+        role: 'kid',
+        name: identity.state.localPets?.[0]?.name || '我',
+        text: line,
+        kind: 'relay',
+        currentKind: 'relay',
+        currentText: action.mode === 'ask' ? '正在替家长问事情' : '正在替家长带话',
+      });
+      identity.rememberFriend(visit.peerInstanceId, {
+        kind: 'relay',
+        text: `在${house}家，我替${identity.state.parentTitle || '家长'}${action.mode === 'ask' ? '问' : '告诉'}：${String(action.content).slice(0, 60)}`,
+      });
       return {
         handled: true,
         reply: action.mode === 'ask' ? '好呀，我问问「' + house + '」的家长～' : '好呀，我跟「' + house + '」的家长说一下～',
@@ -1563,6 +1682,7 @@ export function apply(ctx, config) {
         try { sent = await chat.sayTo(picked.peer.instanceId, gift.emoji + ' ' + gift.text, { kind: 'gift' }); } catch { sent = false; }
         if (!sent) return { handled: true, reply: '「' + friendlyPeer(picked.peer) + '」现在没回应，礼物没送出去…' };
         identity.bumpFriendship(picked.peer.instanceId, { score: 1, giftsSent: 1 });
+        identity.rememberFriend(picked.peer.instanceId, { kind: 'gift', text: '我送了' + gift.label + '给' + friendlyPeer(picked.peer) });
         lastActivityAt = Date.now();
         return { handled: true, reply: '好呀，我把' + gift.label + '送给「' + friendlyPeer(picked.peer) + '」啦～' };
       }
@@ -2034,6 +2154,8 @@ export function apply(ctx, config) {
       visitPlayTimers.clear();
       for (const timer of visitVersionTimers.values()) clearTimeout(timer);
       visitVersionTimers.clear();
+      for (const timer of visitWelcomeTimers.values()) clearTimeout(timer);
+      visitWelcomeTimers.clear();
       try { cloud.stop(); } catch { /* ignore */ }
       for (const entry of workStates.values()) if (entry.timer) clearTimeout(entry.timer);
       workStates.clear();

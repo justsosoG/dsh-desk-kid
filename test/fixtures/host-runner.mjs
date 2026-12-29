@@ -42,6 +42,8 @@ const server = createServer((req, res) => {
         pendingUpgrade: state.pendingUpgrade || null,
         kidMemory: state.kidMemory || [],
         parentTitle: state.parentTitle || '家长',
+        friendMemories: state.friendMemories || {},
+        visitActivity: state.visitActivity || null,
         logLines,
       });
     } catch (error) {

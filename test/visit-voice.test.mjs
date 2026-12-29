@@ -178,3 +178,12 @@ test('version is advertised and stored on peers; comparison picks the newer side
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('arrival welcome: the host family greets the guest at the door', () => {
+  assert.equal(visitVoiceFallback({ mode: 'arrival-welcome', otherName: '小蓝' }), '「小蓝」来啦！快进来快进来～我正等着你一起玩呢！');
+  assert.match(visitVoicePartner({ mode: 'arrival-welcome' }, '小蓝'), /自己家.*门口/);
+  const prompt = buildVisitVoiceInstruction({ mode: 'arrival-welcome', otherName: '小蓝' });
+  assert.match(prompt, /小蓝/); assert.match(prompt, /欢迎/); assert.match(prompt, /快进来/);
+  assert.equal(visitVoiceKeepsFacts('小蓝来啦！快进来～', { mode: 'arrival-welcome', otherName: '小蓝' }), true);
+  assert.equal(visitVoiceKeepsFacts('今天天气真好呀，我们去公园吧', { mode: 'arrival-welcome', otherName: '小蓝' }), false);
+});

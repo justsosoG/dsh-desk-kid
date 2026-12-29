@@ -14,10 +14,14 @@ test('the sidebar shows a permanent kid-status line directly under the action bu
   // Placement: after the go/chat button row, before the transient action message; only in the wide sidebar.
   const wide = client.slice(client.indexOf("      return h(React.Fragment, null,\n        h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\\n' + ADOPT_CSS),\n        h('div', { className: 'dpr-home-act' },"));
   const rowAt = wide.indexOf("h('div', { className: 'dpr-home-row' }, goBtn, chatBtn),");
-  const statusAt = wide.indexOf("statusInfo ? h('div', { className: 'dpr-home-status tone-' + statusInfo.tone");
+  const statusAt = wide.indexOf("statusInfo ? h('div', {\n            className: 'dpr-home-status tone-' + statusInfo.tone");
   const msgAt = wide.indexOf("message ? h('div', { className: 'dpr-home-msg' }, message) : null));");
   assert.ok(rowAt >= 0 && statusAt > rowAt && msgAt > statusAt, 'row → status → message order');
-  assert.match(wide, /className: 'dpr-home-status tone-' \+ statusInfo\.tone, role: 'status', 'aria-live': 'polite'/);
+  assert.match(wide, /className: 'dpr-home-status tone-' \+ statusInfo\.tone \+ \(statusInfo\.canOpen \? ' is-clickable' : ''\)/);
+  assert.match(wide, /role: 'status', 'aria-live': 'polite'/);
+  // Away visits make the status clickable to open the live visit card.
+  assert.match(wide, /statusInfo\.canOpen \? \{\n              tabIndex: 0,\n              onClick: openChat,/);
+  assert.match(wide, /statusInfo\.canOpen \? h\('span', \{ className: 'dpr-home-more', 'aria-hidden': 'true' \}, '动态 ›'\) : null/);
   assert.match(wide, /className: 'dpr-home-dot', 'aria-hidden': 'true'/);
   // Rail (collapsed icon-only) layout does not try to render the text.
   const rail = client.slice(client.indexOf("      if (!wide) {"), client.indexOf("      return h(React.Fragment, null,\n        h('style', { key: 'dpr-home-css' }, HOME_ACTION_CSS + '\\n' + ADOPT_CSS),\n        h('div', { className: 'dpr-home-act' },"));
@@ -38,6 +42,9 @@ test('the status line covers home, visiting, departing, dnd and sleeping states 
   assert.match(block, /if \(mins < 1\) bits\.push\('刚出门'\);/);
   assert.match(block, /else if \(mins < 60\) bits\.push\('已出门 ' \+ mins \+ ' 分钟'\);/);
   assert.match(block, /bits\.push\('已出门 ' \+ Math\.floor\(mins \/ 60\) \+ ' 小时'/);
+  assert.match(block, /const liveNow = data\.visitActivity && data\.visitActivity\.current && data\.visitActivity\.current\.text;/);
+  assert.match(block, /if \(liveNow\) bits\.push\(liveNow\);/);
+  assert.match(block, /statusInfo = \{ tone: 'away', text: bits\.join\(' · '\), canOpen: true \};/);
   assert.match(block, /if \(backAt > Date\.now\(\)\) \{/);
   assert.match(block, /bits\.push\('约 ' \+ String\(back\.getHours\(\)\)\.padStart\(2, '0'\) \+ ':' \+ String\(back\.getMinutes\(\)\)\.padStart\(2, '0'\) \+ ' 自己回家'\);/);
   // Home states.
