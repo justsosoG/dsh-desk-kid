@@ -202,6 +202,16 @@ test('parent chat shapes what the kid says at the neighbour\'s house, and versio
       return i.bubbles.find((bl) => bl.petId === guest.id && /0\.9\.1/.test(bl.text) && /0\.9\.0/.test(bl.text) && /升级/.test(bl.text)) || null;
     }, 9000);
     assert.ok(guestTip, 'newer visiting kid tells the host kid to ask their parent to upgrade');
+    // The older host kid also tells its own parent, so the parent actually knows to upgrade.
+    const hostKidReminder = await waitFor(async () => {
+      const i = await inspect(oA);
+      const mine = i.localPets[0] && i.localPets[0].id;
+      return i.bubbles.find((bl) => bl.petId === mine && /0\.9\.1/.test(bl.text) && /0\.9\.0/.test(bl.text) && /升级/.test(bl.text)) || null;
+    }, 10000);
+    assert.ok(hostKidReminder, 'the older host kid reminds their own parent to upgrade too');
+    assert.match(hostKidReminder.text, /对了/);
+    const memHost = await mem(oA);
+    assert.ok(memHost.memory.some((m) => m.role === 'kid' && /0\.9\.1/.test(m.text) && /升级/.test(m.text)), 'the host kid remembers to tell the parent');
     // Parent of B asks the neighbour parent about dinner.
     const askB = await chat(oB, '问下他家长晚上吃什么');
     assert.equal(askB.action, 'relay');

@@ -479,6 +479,9 @@ export function apply(ctx, config) {
       parentTitle: identity.state.parentTitle || '家长',
       memory: identity.kidMemoryDigest(20),
     }),
+    localVersion: packageVersion,
+    onUpgradeNotice: () => { log('info', '[dsh-desk-kid] kid will remind parent about the newer version after coming home'); },
+    onVersionTip: (tip) => { scheduleHostUpgradeReminder(tip); },
     log,
   });
   identity.flushPending = chat.flushPending;
@@ -567,7 +570,7 @@ export function apply(ctx, config) {
       lastActivityAt = Date.now();
       return result;
     },
-    onVisitAccepted: (info) => { scheduleVisitChat(info); scheduleVisitPlay(info); scheduleVisitVersionNotice(info); },
+    onVisitAccepted: (info) => { resetHostUpgradeReminder(); scheduleVisitChat(info); scheduleVisitPlay(info); scheduleVisitVersionNotice(info); },
     // We are the guest-maker here: the host of the visit asks us to bring our own kid
     // home. Run the normal recall so the pet data comes back through the verified
     // transfer path rather than being deleted on the host.
@@ -1167,6 +1170,44 @@ export function apply(ctx, config) {
       identity.save();
     }
   }
+  let hostUpgradeTimer = null;
+  let hostUpgradeDone = false;
+  /**
+   * Older host kid heard a newer visiting friend say the version gap. Tell its own parent
+   * at home too (once per sitting), otherwise only the guest's bubble would mention it.
+   */
+  function scheduleHostUpgradeReminder(tip) {
+    const guestVersion = String(tip?.guestVersion || '').trim();
+    if (!guestVersion || !isNewerVersion(guestVersion, packageVersion)) return;
+    if (hostUpgradeDone || hostUpgradeTimer) return;
+    hostUpgradeTimer = setTimeout(() => {
+      hostUpgradeTimer = null;
+      void (async () => {
+        try {
+          const home = localIds()[0];
+          if (!home) return;
+          const line = await chat.visitVoice({
+            mode: 'upgrade-return',
+            selfVersion: packageVersion,
+            otherVersion: guestVersion,
+            otherName: tip.guestName || '好朋友',
+          });
+          if (!line) return;
+          hostUpgradeDone = true;
+          identity.addKidMemory('kid', line);
+          identity.pushBubble({ petId: home, kind: 'parent-voice', text: line, durationMs: 11000 });
+          log('info', `[dsh-desk-kid] host kid reminded parent to upgrade: v${packageVersion} -> v${guestVersion}`);
+        } catch (error) { log('debug', `[dsh-desk-kid] host upgrade reminder failed: ${error?.message || error}`); }
+      })();
+    }, 3200);
+    hostUpgradeTimer.unref?.();
+  }
+  // A later visit (or the older kid going out) may legitimately remind the parent again.
+  function resetHostUpgradeReminder() {
+    hostUpgradeDone = false;
+    if (hostUpgradeTimer) { clearTimeout(hostUpgradeTimer); hostUpgradeTimer = null; }
+  }
+
   /** After coming back from a newer house, the kid asks the parent to upgrade too. */
   async function maybeSpeakUpgradeReminder() {
     const pending = identity.state.pendingUpgrade;
@@ -1335,6 +1376,7 @@ export function apply(ctx, config) {
         identity.pushBubble({ petId, kind: 'greet', text: '我回来啦～', durationMs: 6000 });
       }
       void maybeSpeakUpgradeReminder();
+      resetHostUpgradeReminder();
     }
     return body;
   }
