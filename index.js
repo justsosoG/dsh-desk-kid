@@ -24,6 +24,7 @@ import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
 import { createDiscovery } from './lib/discovery.js';
 import { createTransfer } from './lib/transfer.js';
 import { createChat } from './lib/chat.js';
+import { parseParentCommand } from './lib/chat-actions.js';
 import { collectOwnerMessages, summarizeOwnerPortrait } from './lib/portrait.js';
 import { createRoamServer } from './lib/server.js';
 
@@ -34,6 +35,72 @@ export const inject = ['webServer'];
 const PACKAGE_ROOT = fileURLToPath(new URL('./', import.meta.url));
 const PACKAGE_ASSETS = fileURLToPath(new URL('./assets/', import.meta.url));
 const DEFAULT_ACTIONS_DIR = join(PACKAGE_ASSETS, 'actions');
+
+/**
+ * Original action clips offered through chat (「随机来一个」「跳个舞」「写代码」…).
+ * Labels mirror the right-click menu: click reactions drop their 「点击回应-」 prefix.
+ */
+function loadPlayActions() {
+  try {
+    const manifest = JSON.parse(readFileSync(join(PACKAGE_ASSETS, 'actions', 'index.json'), 'utf8'));
+    const list = [];
+    const seen = new Set();
+    for (const file of manifest.clicks || []) {
+      const name = String(file);
+      if (seen.has(name)) continue;
+      seen.add(name);
+      list.push({ file: name, label: name.replace(/\.webm$/i, '').replace(/^点击回应-/, '') });
+    }
+    for (const category of manifest.categories || []) {
+      for (const file of category.actions || []) {
+        const name = String(file);
+        if (seen.has(name)) continue;
+        seen.add(name);
+        list.push({ file: name, label: name.replace(/\.webm$/i, '') });
+      }
+    }
+    return list;
+  } catch { return []; }
+}
+const PLAY_ACTIONS = loadPlayActions();
+
+/** Resolve a chat phrase to one original action clip; empty query = 「随机来一个」. */
+function resolvePlayAction(query) {
+  if (!PLAY_ACTIONS.length) return null;
+  const q = String(query || '').trim();
+  if (!q) return PLAY_ACTIONS[Math.floor(Math.random() * PLAY_ACTIONS.length)];
+  const exact = PLAY_ACTIONS.find((a) => a.label === q || a.file === q);
+  if (exact) return exact;
+  const aliases = [
+    [/舞狮/, ['舞狮头.webm']],
+    [/跳.*舞|支舞|一段舞|跳舞|舞曲/, ['优雅女仆舞.webm', '轻快摇摆舞.webm', '可爱宅舞.webm']],
+    [/唱歌|唱首|哼歌/, ['悠闲哼歌.webm']],
+    [/转.*圈|旋转/, ['小幅度原地360度旋转展示.webm']],
+    [/开心|跃动/, ['点击回应-开心跃动.webm']],
+    [/玩魔方|魔方/, ['原地专心玩魔方.webm']],
+    [/写.*代码|代码/, ['写代码.webm']],
+    [/放.*烟花|烟花/, ['放烟花.webm']],
+    [/撸猫/, ['撸猫.webm']],
+    [/小提琴/, ['小提琴演奏.webm']],
+    [/刷牙/, ['晨间刷牙.webm']],
+    [/打哈欠|哈欠/, ['哈欠连天.webm']],
+    [/摇扇/, ['摇扇纳凉.webm']],
+    [/魔术/, ['扑克魔术.webm']],
+    [/变鸽子|鸽子/, ['变鸽子.webm']],
+    [/白饭/, ['吃白饭.webm']],
+    [/偷吃零食|零食/, ['偷吃零食被抓住.webm']],
+  ];
+  for (const [re, files] of aliases) {
+    if (!re.test(q)) continue;
+    const found = PLAY_ACTIONS.filter((a) => files.includes(a.file));
+    if (found.length) return found[Math.floor(Math.random() * found.length)];
+  }
+  const stripped = q.replace(/^(?:你)?(?:快|先|再|去|来|请|给我|给大家)?(?:给(?:我|大家|爸爸|妈妈|家长))?/, '').replace(/[吧呀啊啦呗哦嘛!！。~～]+$/g, '').trim();
+  return PLAY_ACTIONS.find((a) => a.label === stripped)
+    || PLAY_ACTIONS.find((a) => stripped.length >= 2 && a.label.includes(stripped))
+    || PLAY_ACTIONS.find((a) => stripped.includes(a.label))
+    || null;
+}
 
 /**
  * Allowed webm assets per character: every original action filename plus the
@@ -283,6 +350,8 @@ export function apply(ctx, config) {
   const visitPlayTimers = new Map(); // migrationId -> timer for the periodic little game during a visit
   // Set while the kid is doing its pre-departure ritual (walk to center + say bye).
   let departing = null; // { petId, targetName, until }
+  let forcedAction = null; // { id, file, text, at } — one-shot animation for the native helper (fed by chat commands)
+  let forcedActionSeq = 0;
   const workStates = new Map(); // sessionId -> { state, at, seq, expiresAt, timer }
   let workSeq = 0;
 
@@ -758,6 +827,8 @@ export function apply(ctx, config) {
       })),
       // Pre-departure ritual: helper/overlay walk the kid to screen center + show bye bubble.
       departing: departing && Date.now() < departing.until ? { petId: departing.petId, targetName: departing.targetName } : null,
+      // One-shot animation requested through chat (feed / rest); the helper plays it once per id.
+      forcedAction: forcedAction && Date.now() - forcedAction.at < 15000 ? { id: forcedAction.id, file: forcedAction.file, text: forcedAction.text } : null,
     };
   }
 
@@ -1136,6 +1207,201 @@ export function apply(ctx, config) {
     return body;
   }
 
+  // ---- conversational child actions --------------------------------------------
+  // A parent chat message is first checked by parseParentCommand(); recognised child
+  // actions run here without waiting for an LLM (and without needing one at all).
+  // Anything else falls through to chat.kidChat() as ordinary conversation.
+  function queueForcedAction(file, text = '') {
+    forcedActionSeq += 1;
+    forcedAction = { id: Date.now() + '-' + forcedActionSeq, file: String(file || ''), text: String(text || ''), at: Date.now() };
+  }
+  async function recallAwayForChat() {
+    const visits = Object.entries(identity.state.outgoingVisits || {});
+    if (!visits.length) return { ok: false, total: 0, okCount: 0, reason: 'not-away' };
+    let okCount = 0; let firstError = '';
+    for (const [migrationId, visit] of visits) {
+      try {
+        const r = await recallVisit(visit.peerInstanceId, migrationId);
+        if (r && r.ok) okCount += 1; else if (!firstError) firstError = (r && r.reason) || 'failed';
+      } catch { if (!firstError) firstError = 'unreachable'; }
+    }
+    return { ok: okCount === visits.length, total: visits.length, okCount, reason: firstError };
+  }
+  function commandPick(list) { return list[Math.floor(Math.random() * list.length)]; }
+  function peerNames(p) { return [p?.alias, p?.deviceName, p?.kidName].filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()); }
+  function friendlyPeer(p) { return p?.kidName || p?.alias || p?.deviceName || '邻居'; }
+  function findNeighborByName(target) {
+    const t = String(target || '').trim().toLowerCase();
+    if (!t) return null;
+    const peers = Object.values(identity.state.peers || {});
+    const exact = peers.find((p) => peerNames(p).some((n) => n.toLowerCase() === t));
+    if (exact) return exact;
+    return peers.find((p) => peerNames(p).some((n) => { const k = n.toLowerCase(); return k.includes(t) || t.includes(k); })) || null;
+  }
+  function onlineNeighbors() {
+    const cutoff = Date.now() - cfg.peerTtlMs;
+    return Object.values(identity.state.peers || {}).filter((p) => p.lastSeen >= cutoff);
+  }
+  function chooseOnlineNeighbor(target) {
+    if (target) {
+      const peer = findNeighborByName(target);
+      if (!peer) return { error: '附近没有叫「' + target + '」的邻居呀' };
+      if (peer.lastSeen < Date.now() - cfg.peerTtlMs) return { error: '「' + friendlyPeer(peer) + '」现在不在线，等 TA 上线再说吧' };
+      return { peer };
+    }
+    const online = onlineNeighbors();
+    if (!online.length) return { error: '现在没有在线的邻居呀' };
+    if (online.length === 1) return { peer: online[0] };
+    return { error: '你想找哪一位邻居呀？现在在线的是：' + online.map(friendlyPeer).join('、') };
+  }
+  function visitFailureText(reason, who) {
+    const map = {
+      'not-adopted': '还没有孩子呀', 'guests-home': '家里有客人，得先陪客人玩，等 TA 回家再出门', 'outgoing-disabled': '你关了「允许到别人家串门」，我现在不能出门呀',
+      'dnd': '现在勿扰中，不出门啦', 'unknown-peer': '附近没有这位邻居呀', 'no-kid': '「' + who + '」家还没领养孩子',
+      'guest-here': '「' + who + '」家的孩子正在我们家做客，我出门就没人陪客人了', 'host-away': '「' + who + '」家的孩子不在家，去了也碰不上，先不去啦',
+      'no-pets': '我现在不在家呀', 'no-address': '连不上「' + who + '」，可能离线了', 'unreachable': '「' + who + '」没回应，可能离线或不在同一网络',
+      'rejected': '「' + who + '」现在不接待', 'busy': '「' + who + '」正在接待别的客人', 'full': '「' + who + '」家客厅坐满啦',
+    };
+    return map[reason] || ('去「' + who + '」家没去成（' + (reason || '未知原因') + '）');
+  }
+  function visitCandidates() {
+    const cutoff = Date.now() - cfg.peerTtlMs;
+    const guests = identity.state.guests || [];
+    return Object.values(identity.state.peers || {}).filter((p) => p.lastSeen >= cutoff
+      && p.allowIncoming !== false && p.dndEnabled !== true && p.away !== true && p.hasKid !== false
+      && !guests.some((g) => g.fromInstanceId === p.instanceId));
+  }
+
+  /** Execute one parsed parent command. Returns `{ handled, reply, ... }` or null. */
+  async function runParentCommand(action) {
+    if (!action) return null;
+    const awayVisits = Object.entries(identity.state.outgoingVisits || {});
+    const isAway = awayVisits.length > 0;
+    if (action.type === 'recall') {
+      if (!isAway) return { handled: true, reply: commandPick(['我就在家呀～', '我没出门呀，一直在家里陪你呢～']) };
+      const recall = await recallAwayForChat();
+      log('info', `[dsh-desk-kid] parent asked kid home in chat; recalled ${recall.okCount}/${recall.total}`);
+      if (recall.ok) return { handled: true, reply: commandPick(['好，我这就回来～', '马上回来，等我呀～', '听到啦，我这就往家走～']), recalled: true };
+      return { handled: true, reply: '呜…我听到啦，可是这边好像没回应，我暂时回不去…', recalled: false };
+    }
+    if (action.type === 'where') {
+      if (isAway) { const v = awayVisits[0][1]; return { handled: true, reply: '我在「' + (v.peerName || '邻居') + '」家玩呢～' }; }
+      if (departing && Date.now() < departing.until) return { handled: true, reply: '我正要出门去「' + (departing.targetName || '邻居') + '」家玩呢～' };
+      return { handled: true, reply: commandPick(['我在家呀～', '我就在家陪着你呀～']) };
+    }
+    if (action.type === 'help') {
+      return { handled: true, reply: '你可以叫我：「出去玩」「去小蓝家玩」「回来」「吃小鱼干」「给小蓝送奶茶」「跟小蓝猜拳」「跟小蓝聊两句」「休息一下」「随机来一个」「跳个舞」「改名叫豆豆」「换成抹茶色」「大一点」「送客人回家」，也可以问「你在哪」。' };
+    }
+    if (isAway) {
+      const v = awayVisits[0][1];
+      return { handled: true, reply: '我还在「' + (v.peerName || '邻居') + '」家玩呢，等我回去再说～' };
+    }
+    if (departing && Date.now() < departing.until) {
+      return { handled: true, reply: '我正要出门呢，等我回来再说嘛～' };
+    }
+    switch (action.type) {
+      case 'visit': {
+        let peer = null;
+        if (action.target) {
+          peer = findNeighborByName(action.target);
+          if (!peer) return { handled: true, reply: '附近没有叫「' + action.target + '」的邻居呀' };
+          if (peer.lastSeen < Date.now() - cfg.peerTtlMs) return { handled: true, reply: '「' + friendlyPeer(peer) + '」现在不在线，等 TA 上线再去吧' };
+        } else {
+          const candidates = visitCandidates();
+          if (!candidates.length) return { handled: true, reply: '现在没有可以去串门的邻居呀' };
+          peer = candidates[Math.floor(Math.random() * candidates.length)];
+        }
+        const who = action.target || friendlyPeer(peer);
+        let res;
+        try { res = await sendVisit(peer.instanceId, localIds()); } catch { res = { ok: false, reason: 'unreachable' }; }
+        if (res && res.ok) return { handled: true, reply: '好呀，我这就去「' + who + '」家玩啦～' };
+        return { handled: true, reply: visitFailureText(res && res.reason, who) };
+      }
+      case 'feed': {
+        const food = FOODS[action.food];
+        if (!food) return { handled: true, reply: '这个我吃不了呀～' };
+        identity.recordFeed(action.food, food.affection);
+        lastActivityAt = Date.now();
+        queueForcedAction(food.anim, '');
+        return { handled: true, reply: food.emoji + ' ' + food.text + ' 谢谢家长～' };
+      }
+      case 'gift': {
+        const gift = GIFTS[action.gift];
+        if (!gift) return { handled: true, reply: '这个礼物我送不出去呀～' };
+        const picked = chooseOnlineNeighbor(action.target);
+        if (picked.error) return { handled: true, reply: picked.error };
+        let sent = false;
+        try { sent = await chat.sayTo(picked.peer.instanceId, gift.emoji + ' ' + gift.text, { kind: 'gift' }); } catch { sent = false; }
+        if (!sent) return { handled: true, reply: '「' + friendlyPeer(picked.peer) + '」现在没回应，礼物没送出去…' };
+        identity.bumpFriendship(picked.peer.instanceId, { score: 1, giftsSent: 1 });
+        lastActivityAt = Date.now();
+        return { handled: true, reply: '好呀，我把' + gift.label + '送给「' + friendlyPeer(picked.peer) + '」啦～' };
+      }
+      case 'game': {
+        const picked = chooseOnlineNeighbor(action.target);
+        if (picked.error) return { handled: true, reply: picked.error };
+        const move = GAME_MOVES[action.move] ? action.move : commandPick(['rock', 'scissors', 'paper']);
+        let res;
+        try { res = await chat.playGame(picked.peer.instanceId, move); } catch { res = { ok: false, reason: 'unreachable' }; }
+        if (!res || !res.ok) return { handled: true, reply: '「' + friendlyPeer(picked.peer) + '」现在没回应，猜拳没玩成…' };
+        lastActivityAt = Date.now();
+        return { handled: true, reply: '好呀，我跟「' + friendlyPeer(picked.peer) + '」猜拳，我出' + GAME_MOVES[move].label + '！' };
+      }
+      case 'neighborChat': {
+        const picked = chooseOnlineNeighbor(action.target);
+        if (picked.error) return { handled: true, reply: picked.error };
+        let res;
+        try { res = await chat.startConversation(picked.peer.instanceId); } catch { res = { ok: false, reason: 'unreachable' }; }
+        if (!res || !res.ok) return { handled: true, reply: '「' + friendlyPeer(picked.peer) + '」现在没回应，没法聊天…' };
+        lastActivityAt = Date.now();
+        return { handled: true, reply: '好呀，我去找「' + friendlyPeer(picked.peer) + '」聊两句～' };
+      }
+      case 'play': {
+        const picked = resolvePlayAction(action.query);
+        if (!picked) return { handled: true, reply: '这个动作我还不会呀～试试「随机来一个」「跳个舞」「写代码」' };
+        queueForcedAction(picked.file, '');
+        lastActivityAt = Date.now();
+        return { handled: true, reply: commandPick(['好呀，给你表演一个「' + picked.label + '」～', '来啦～「' + picked.label + '」给你看～']) };
+      }
+      case 'rest': {
+        queueForcedAction('超大伸懒腰.webm', '');
+        lastActivityAt = Date.now();
+        return { handled: true, reply: commandPick(['好～我伸个懒腰休息一下～', '休息一下，马上回来陪你～']) };
+      }
+      case 'rename': {
+        const name = identity.setLocalPetName(action.name);
+        if (!name) return { handled: true, reply: '这个名字不行呀，换一个吧（1–24 个字）' };
+        void discovery.probePeers();
+        return { handled: true, reply: '好呀，以后我就叫' + name + '啦～' };
+      }
+      case 'skin': {
+        const skin = identity.setPetSkin(action.skin);
+        if (!skin) return { handled: true, reply: '现在没有可换毛色的孩子呀' };
+        const def = SKINS.find((x) => x.id === skin);
+        return { handled: true, reply: '换成' + (def?.name || skin) + '色啦，好看吗～' };
+      }
+      case 'size': {
+        const cur = Math.round(Number(identity.state.petSize) || 462);
+        let next = action.size !== undefined ? Number(action.size) : cur + (Number(action.delta) || 0);
+        if (!Number.isFinite(next)) next = cur;
+        next = Math.max(260, Math.min(720, Math.round(next)));
+        if (next === cur) return { handled: true, reply: '我现在已经是 ' + cur + 'px 啦～' };
+        identity.setPetSize(next);
+        return { handled: true, reply: '好呀，我' + (next > cur ? '变大' : '变小') + '啦，现在 ' + next + 'px～' };
+      }
+      case 'guestHome': {
+        const visits = Object.values(identity.state.incomingVisits?.visits || {});
+        if (!visits.length) return { handled: true, reply: '家里现在没有客人呀～' };
+        let okCount = 0;
+        for (const v of visits) {
+          try { const r = await sendGuestHome(v.migrationId); if (r && r.ok) okCount += 1; } catch { /* ignore */ }
+        }
+        return { handled: true, reply: okCount > 0 ? '好呀，我送客人回家啦～' : '客人现在没回应，没送成…' };
+      }
+      default: return null;
+    }
+  }
+
   /** Launch the lightweight Electron helper that draws the pet on the real desktop. */
   function startDesktopHelper() {
     if (!cfg.desktopEnabled || helperStopping || helperProc) return;
@@ -1398,13 +1664,25 @@ export function apply(ctx, config) {
       if (!identity.isAdopted()) {
         payload = { ok: false, reason: 'not-adopted', message: '还没有孩子，先在侧栏领养一个' };
       } else {
-      const res = await chat.kidChat(body.text);
-      if (res?.ok && res.text) {
-        // Let the on-screen kid speak its reply as a bubble too (only if home).
-        const home = localIds();
-        if (home.length) identity.pushBubble({ petId: home[0], kind: 'reply', text: res.text, durationMs: 8000 });
-      }
-      payload = res;
+        const parentText = String(body.text ?? '').replace(/[\r\n\t\x00-\x1f]/g, ' ').trim().slice(0, 200);
+        const action = parseParentCommand(parentText);
+        let res = null;
+        if (action) {
+          const out = await runParentCommand(action);
+          if (out && out.handled) {
+            const reply = String(out.reply || '').slice(0, 240);
+            identity.addKidMemory('parent', parentText);
+            if (reply) identity.addKidMemory('kid', reply);
+            res = { ok: true, text: reply, kidName: identity.state.localPets?.[0]?.name || '大肥鱼', parentTitle: identity.state.parentTitle || '家长', action: action.type, ...(out.recalled !== undefined ? { recalled: out.recalled } : {}) };
+          }
+        }
+        if (!res) res = await chat.kidChat(body.text);
+        if (res?.ok && res.text) {
+          // Let the on-screen kid speak its reply as a bubble too (only if home).
+          const home = localIds();
+          if (home.length) identity.pushBubble({ petId: home[0], kind: 'reply', text: res.text, durationMs: 8000 });
+        }
+        payload = res;
       }
     } else if (method === 'POST' && path === '/portrait/summarize') {
       payload = await summarizePortraitNow({ manual: true });

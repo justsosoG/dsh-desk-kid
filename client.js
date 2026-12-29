@@ -1615,6 +1615,7 @@ window.__ModuleLoader__.load({
       '.dpr-panel-back{display:inline-flex;align-items:center;gap:4px;border:none;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13.5px;cursor:pointer;padding:4px 8px;border-radius:var(--dsw-radius-sm)}',
       '.dpr-panel-back:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}',
       '.dpr-panel-title{font-weight:600;font-size:15px;line-height:22px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dpr-panel-away{padding:8px 18px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:12.5px;line-height:1.6}',
       '.dpr-panel-spacer{flex:1 1 auto}',
       '.dpr-panel-clear{border:none;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:13px;cursor:pointer;padding:4px 8px;border-radius:var(--dsw-radius-sm)}',
       '.dpr-panel-clear:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}',
@@ -1643,9 +1644,14 @@ window.__ModuleLoader__.load({
       const [msgs, setMsgs] = useState([]);
       const [draft, setDraft] = useState('');
       const [sending, setSending] = useState(false);
-      const [meta, setMeta] = useState({ kidName: '大肥鱼', parentTitle: '家长' });
+      const [meta, setMeta] = useState({ kidName: '大肥鱼', parentTitle: '家长', away: '' });
       const logRef = useRef(null);
       const taRef = useRef(null);
+      const metaFromDisplay = (disp, prev) => ({
+        kidName: (disp && disp.kidName) || (prev && prev.kidName) || '大肥鱼',
+        parentTitle: (disp && disp.parentTitle) || (prev && prev.parentTitle) || '家长',
+        away: disp && Array.isArray(disp.away) && disp.away[0] ? (disp.away[0].peerName || '邻居') : '',
+      });
 
       useEffect(() => {
         let stopped = false;
@@ -1654,12 +1660,16 @@ window.__ModuleLoader__.load({
             const [mem, disp] = await Promise.all([api('/kid/memory'), api('/display').catch(() => null)]);
             if (stopped) return;
             if (mem && Array.isArray(mem.memory)) setMsgs(mem.memory.slice(-80));
-            if (disp) setMeta({ kidName: disp.kidName || '大肥鱼', parentTitle: disp.parentTitle || '家长' });
-            else if (mem) setMeta({ kidName: mem.kidName || '大肥鱼', parentTitle: mem.parentTitle || '家长' });
+            if (disp) setMeta(metaFromDisplay(disp, null));
+            else if (mem) setMeta({ kidName: mem.kidName || '大肥鱼', parentTitle: mem.parentTitle || '家长', away: '' });
           } catch { /* keep last */ }
         };
         load();
-        return () => { stopped = true; };
+        // Keep the "she is visiting X" hint current while this panel is open.
+        const metaTimer = setInterval(async () => {
+          try { const disp = await api('/display'); if (!stopped && disp) setMeta((prev) => metaFromDisplay(disp, prev)); } catch { /* ignore */ }
+        }, 4000);
+        return () => { stopped = true; clearInterval(metaTimer); };
       }, []);
 
       useEffect(() => {
@@ -1695,6 +1705,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dpr-panel-title' }, '和「' + meta.kidName + '」说悄悄话'),
           h('span', { className: 'dpr-panel-spacer' }),
           msgs.length ? h('button', { className: 'dpr-panel-clear', onClick: clearMemory }, '清空记忆') : null),
+        meta.away ? h('div', { className: 'dpr-panel-away' }, meta.kidName + ' 现在在「' + meta.away + '」家串门——对她说声「快点回来」，她就回来。') : null,
         h('div', { className: 'dpr-panel-scroll', ref: logRef },
           h('div', { className: 'dpr-panel-col' },
             msgs.length === 0

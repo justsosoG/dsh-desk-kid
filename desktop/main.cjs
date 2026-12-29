@@ -91,6 +91,7 @@ let areaRing = null; // click-through outline window (hidden until the cursor is
 let areaRingShown = false;
 let areaRingHovered = false;
 let areaRingHideTimer = null;
+let lastForcedActionId = ''; // chat-requested one-shot animation (feed / rest) already delivered
 
 function log(line) {
   if (!LOG_FILE) return;
@@ -892,6 +893,16 @@ function applyState(state) {
     if (entry.win.webContents.isLoading()) return; // did-finish-load sends initial state
     if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS, ...hostFlags(state) });
   });
+  // One-shot animation requested through chat (feed / rest): play it once per id on the
+  // local kid (guests never take the parent's command). The text arrives as a normal bubble.
+  const fa = state.forcedAction;
+  if (fa && typeof fa === 'object' && fa.id && fa.id !== lastForcedActionId && fa.file) {
+    lastForcedActionId = String(fa.id);
+    for (const entry of windows.values()) {
+      if (!entry.pet || entry.pet.guest || entry.win.isDestroyed()) continue;
+      try { entry.win.webContents.send('pet:forced-action', { file: String(fa.file || ''), text: String(fa.text || '') }); } catch { /* ignore */ }
+    }
+  }
   // Pre-departure ritual: bring the leaving kid to the center of the screen so the
   // goodbye is clearly seen before it vanishes.
   const dep = state.departing;
