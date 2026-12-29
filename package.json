@@ -20,6 +20,7 @@
     "assets",
     "desktop",
     "cordis.patch.yml",
+    "CHANGELOG.md",
     "README.md",
     "icon.svg",
     "test"
