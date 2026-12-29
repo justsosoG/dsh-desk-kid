@@ -80,12 +80,14 @@ test('the host runs parsed actions before falling back to model chat, and the pa
   assert.match(index, /import \{ parseParentCommand \} from '\.\/lib\/chat-actions\.js';/);
   assert.match(index, /const action = parseParentCommand\(parentText\);/);
   assert.match(index, /if \(!res\) res = await chat\.kidChat\(body\.text\);/);
-  assert.match(index, /identity\.addKidMemory\('parent', parentText\);\n            if \(reply\) identity\.addKidMemory\('kid', reply\);/);
+  assert.match(index, /identity\.addKidMemory\('parent', parentText\);/);
+  assert.match(index, /if \(out\.spoken\) identity\.addKidMemory\('kid', String\(out\.spoken\)\.slice\(0, 240\)\);/);
+  assert.match(index, /if \(reply\) identity\.addKidMemory\('kid', reply\);/);
   for (const type of ['recall', 'where', 'help']) assert.match(index, new RegExp(`if \\(action\\.type === '${type}'\\) \\{`), `executor handles ${type}`);
   for (const type of ['visit', 'feed', 'gift', 'game', 'neighborChat', 'play', 'rest', 'rename', 'skin', 'size', 'guestHome']) {
     assert.match(index, new RegExp(`case '${type}': \\{`), `executor handles ${type}`);
   }
-  assert.match(index, /async function runParentCommand\(action\)/);
+  assert.match(index, /async function runParentCommand\(action, parentText = ''\)/);
   assert.match(index, /forcedAction: forcedAction && Date\.now\(\) - forcedAction\.at < 15000/);
   assert.match(index, /queueForcedAction\(food\.anim, ''\)/);
   assert.match(index, /queueForcedAction\('超大伸懒腰\.webm', ''\)/);
@@ -97,7 +99,7 @@ test('the host runs parsed actions before falling back to model chat, and the pa
   assert.match(main, /if \(!entry\.pet \|\| entry\.pet\.guest \|\| entry\.win\.isDestroyed\(\)\) continue;/);
   assert.match(main, /entry\.win\.webContents\.send\('pet:forced-action', \{ file: String\(fa\.file \|\| ''\), text: String\(fa\.text \|\| ''\) \}\);/);
   // Chat panel shows where she is visiting and how to call her back.
-  assert.match(client, /meta\.away \? h\('div', \{ className: 'dpr-panel-away' \}, meta\.kidName \+ ' 现在在「' \+ meta\.away \+ '」家串门——对她说声「快点回来」，她就回来。'\) : null/);
+  assert.match(client, /meta\.away \? h\('div', \{ className: 'dpr-panel-away' \}, meta\.kidName \+ ' 现在在「' \+ meta\.away \+ '」家串门——对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。'\) : null/);
   assert.match(client, /const metaTimer = setInterval\(async \(\) => \{/);
   assert.match(client, /metaFromDisplay = \(disp, prev\) => \(/);
   // No settings/account command is in the parser.

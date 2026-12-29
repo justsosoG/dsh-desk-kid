@@ -1705,7 +1705,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dpr-panel-title' }, '和「' + meta.kidName + '」说悄悄话'),
           h('span', { className: 'dpr-panel-spacer' }),
           msgs.length ? h('button', { className: 'dpr-panel-clear', onClick: clearMemory }, '清空记忆') : null),
-        meta.away ? h('div', { className: 'dpr-panel-away' }, meta.kidName + ' 现在在「' + meta.away + '」家串门——对她说声「快点回来」，她就回来。') : null,
+        meta.away ? h('div', { className: 'dpr-panel-away' }, meta.kidName + ' 现在在「' + meta.away + '」家串门——对她说声「快点回来」她就回来（她会在那边先道别）；也可以让她「问下他家长…」或「跟他家长说一下…」。') : null,
         h('div', { className: 'dpr-panel-scroll', ref: logRef },
           h('div', { className: 'dpr-panel-col' },
             msgs.length === 0

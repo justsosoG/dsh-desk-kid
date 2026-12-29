@@ -19,7 +19,7 @@ function freeUdpPort() {
 
 function spawnHost(home, config, name = 'chat') {
   const child = fork(runner, [], {
-    env: { ...process.env, DSH_HOME: home, DSH_DESK_KID_DESKTOP: '0', DSH_DESK_KID_DEVICE_NAME: `Mac-${name}`, ROAM_TEST_CONFIG_JSON: JSON.stringify(config) },
+    env: { ...process.env, DSH_HOME: home, DSH_DESK_KID_DESKTOP: '0', DSH_DESK_KID_DEVICE_NAME: `Mac-${name}`, DSH_DESK_KID_VOICE_GRACE_MS: '0', ROAM_TEST_CONFIG_JSON: JSON.stringify(config) },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
   let out = ''; let err = '';

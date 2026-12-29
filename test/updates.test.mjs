@@ -63,7 +63,7 @@ test('the host wires the boot check and the settings notice', () => {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   const config = readFileSync(new URL('../lib/config.js', import.meta.url), 'utf8');
-  assert.match(index, /import \{ createUpdater \} from '\.\/lib\/updates\.js';/);
+  assert.match(index, /import \{[^}]*createUpdater[^}]*\} from '\.\/lib\/updates\.js';/);
   assert.match(index, /const updater = createUpdater\(\{/);
   assert.match(index, /currentVersion: packageVersion/);
   assert.match(index, /feedUrl: process\.env\.DSH_DESK_KID_UPDATE_FEED \|\| undefined/);

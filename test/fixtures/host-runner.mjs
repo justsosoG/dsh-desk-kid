@@ -39,6 +39,9 @@ const server = createServer((req, res) => {
         incomingVisits: state.incomingVisits || {},
         outgoingVisits: state.outgoingVisits || {},
         travelLog: state.travelLog || [],
+        pendingUpgrade: state.pendingUpgrade || null,
+        kidMemory: state.kidMemory || [],
+        parentTitle: state.parentTitle || '家长',
         logLines,
       });
     } catch (error) {

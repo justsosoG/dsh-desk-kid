@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeConfig } from './lib/config.js';
 import { IdentityStore, stateFilePath, legacyStateFilePath, systemDeviceName, resolveDshHome, friendshipTitle, migrateLegacyDataDir, bubbleDuration } from './lib/identity.js';
 import { SKINS } from './lib/skins.js';
-import { createUpdater } from './lib/updates.js';
+import { createUpdater, isNewerVersion } from './lib/updates.js';
 import { createCloud } from './lib/cloud.js';
 import { CHARACTERS, characterPack, enabledCharacters, normalizeCharacter } from './lib/characters.js';
 import { FOODS, GIFTS, GAME_MOVES } from './lib/rewards.js';
@@ -305,6 +305,8 @@ export function apply(ctx, config) {
   // Version of *this* installed copy; the updater compares it with the repository's
   // package.json on main. DSH_DESK_KID_UPDATE_FEED / _DELAY_MS exist for tests/mirrors.
   const packageVersion = (() => {
+    // DSH_DESK_KID_VERSION is a test/mirror override, like the update feed env below.
+    if (process.env.DSH_DESK_KID_VERSION) return String(process.env.DSH_DESK_KID_VERSION).trim().slice(0, 24);
     try {
       return String(JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8')).version || '0.0.0');
     } catch { return '0.0.0'; }
@@ -348,6 +350,7 @@ export function apply(ctx, config) {
   let autoRoamTimer = null;
   const visitChatTimers = new Map(); // migrationId -> timer, so a visit only auto-chats once
   const visitPlayTimers = new Map(); // migrationId -> timer for the periodic little game during a visit
+  const visitVersionTimers = new Map(); // migrationId -> timer for the version reminder line
   // Set while the kid is doing its pre-departure ritual (walk to center + say bye).
   let departing = null; // { petId, targetName, until }
   let forcedAction = null; // { id, file, text, at } — one-shot animation for the native helper (fed by chat commands)
@@ -483,6 +486,7 @@ export function apply(ctx, config) {
     identity,
     config: cfg,
     getHttpPort: () => roamServer?.getPort() || 0,
+    localVersion: packageVersion,
     log,
   });
   roamServer = createRoamServer({
@@ -563,7 +567,7 @@ export function apply(ctx, config) {
       lastActivityAt = Date.now();
       return result;
     },
-    onVisitAccepted: (info) => { scheduleVisitChat(info); scheduleVisitPlay(info); },
+    onVisitAccepted: (info) => { scheduleVisitChat(info); scheduleVisitPlay(info); scheduleVisitVersionNotice(info); },
     // We are the guest-maker here: the host of the visit asks us to bring our own kid
     // home. Run the normal recall so the pet data comes back through the verified
     // transfer path rather than being deleted on the host.
@@ -607,6 +611,7 @@ export function apply(ctx, config) {
       allowOutgoing: peer.allowOutgoing !== false,
       chatMaxRounds: Number(peer.chatMaxRounds) || 0,
       kidName: peer.hasKid === false ? '' : (peer.kidName || ''),
+      version: peer.version || '',
       friendship: {
         score,
         title: friendshipTitle(score),
@@ -1059,7 +1064,133 @@ export function apply(ctx, config) {
     identity.bumpFriendship(peerInstanceId, { score: 3, visits: 1 });
     log('info', `[dsh-desk-kid] visit sent ${bundle.migrationId} -> ${peerName}`);
     void chat.greetNeighbors(peer, bundle.pets[0]?.name || '桌宠');
+    scheduleDepartureVersionNotice({
+      peer,
+      migrationId: bundle.migrationId,
+      guestId: (result.guestIds || [])[0] || '',
+      hostKidName: farewellName,
+    });
     return { ok: true, migrationId: bundle.migrationId, guestIds: result.guestIds };
+  }
+
+  // ---- cross-household version reminders ---------------------------------------
+  // Kids compare the app versions advertised by the two households while together.
+  // The newer kid tells the older one to ask their parent to upgrade; the older
+  // household's kid later reminds their own parent once they are back home.
+  function peerVersionOf(instanceId) {
+    return String(identity.state.peers?.[instanceId]?.version || '').trim();
+  }
+  function scheduleVisitVersionNotice(info) {
+    if (!info?.sourceInstanceId || !info?.migrationId) return;
+    if (visitVersionTimers.has(info.migrationId)) return;
+    const timer = setTimeout(() => {
+      visitVersionTimers.delete(info.migrationId);
+      void (async () => {
+        try { await runHostVersionNotice(info); } catch (error) { log('debug', `[dsh-desk-kid] version notice failed: ${error?.message || error}`); }
+      })();
+    }, 2200);
+    timer.unref?.();
+    visitVersionTimers.set(info.migrationId, timer);
+  }
+  async function runHostVersionNotice(info) {
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return;
+    if (identity.state.allowIncoming === false || identity.state.dndEnabled === true) return;
+    const guest = (identity.state.guests || []).find((g) => g.fromInstanceId === info.sourceInstanceId);
+    if (!guest) return;
+    const guestVersion = peerVersionOf(info.sourceInstanceId);
+    if (!guestVersion || !isNewerVersion(packageVersion, guestVersion)) return;
+    const peer = identity.state.peers[info.sourceInstanceId];
+    const ownKidName = identity.state.localPets?.[0]?.name || '大肥鱼';
+    const guestName = guest.name || peer?.kidName || info.sourceName || '小朋友';
+    const line = await chat.visitVoice({
+      mode: 'upgrade-newer',
+      selfVersion: packageVersion,
+      otherVersion: guestVersion,
+      otherName: guestName,
+      peerName: guestName,
+    });
+    if (!line) return;
+    if (!identity.state.incomingVisits?.visits?.[info.migrationId]) return; // left while generating
+    identity.pushBubble({ petId: guest.id, kind: 'version-tip', text: line, durationMs: 10000 });
+    identity.addPostcard({ kind: 'chat', from: ownKidName, fromInstance: identity.state.instanceId, text: line, at: Date.now() });
+    log('info', `[dsh-desk-kid] newer kid v${packageVersion} reminded guest v${guestVersion}`);
+    // Also tell the guest's household so their kid remembers to ask the parent at home.
+    if (peer) {
+      try {
+        await chat.send(peer, {
+          t: 'pet.message',
+          kind: 'upgrade-notice',
+          text: line,
+          hostVersion: packageVersion,
+          guestVersion,
+          hostKidName: ownKidName,
+          targetGuestId: guest.id,
+          fromPetId: localIds()[0] || 'main',
+          toPetId: 'main',
+        }, { queueOnFailure: false });
+      } catch { /* reminder at home is best-effort */ }
+    }
+  }
+  function scheduleDepartureVersionNotice({ peer, migrationId, guestId, hostKidName }) {
+    const hostVersion = String(peer?.version || '').trim();
+    if (!hostVersion || !migrationId) return;
+    const hostName = hostKidName || (peer.hasKid === false ? '' : peer.kidName) || peer.alias || peer.deviceName || '好朋友';
+    if (isNewerVersion(packageVersion, hostVersion)) {
+      // Our kid is newer: she tells the older friend herself, after saying hello.
+      if (visitVersionTimers.has(migrationId)) return;
+      const timer = setTimeout(() => {
+        visitVersionTimers.delete(migrationId);
+        void (async () => {
+          try {
+            if (!identity.state.outgoingVisits?.[migrationId]) return;
+            const line = await chat.visitVoice({
+              mode: 'upgrade-newer',
+              selfVersion: packageVersion,
+              otherVersion: hostVersion,
+              otherName: hostName,
+              peerName: hostName,
+            });
+            if (!line) return;
+            await chat.sayAtVisit(peer.instanceId, line, {
+              kind: 'version-tip',
+              targetGuestId: guestId || '',
+              extra: { otherVersion: hostVersion, selfVersion: packageVersion },
+            });
+          } catch (error) { log('debug', `[dsh-desk-kid] departure version tip failed: ${error?.message || error}`); }
+        })();
+      }, 3800);
+      timer.unref?.();
+      visitVersionTimers.set(migrationId, timer);
+    } else if (isNewerVersion(hostVersion, packageVersion)) {
+      // The host is newer: remember it, and remind our own parent after coming home.
+      identity.state.pendingUpgrade = { hostVersion, guestVersion: packageVersion, hostKidName: hostName, at: Date.now() };
+      identity.save();
+    }
+  }
+  /** After coming back from a newer house, the kid asks the parent to upgrade too. */
+  async function maybeSpeakUpgradeReminder() {
+    const pending = identity.state.pendingUpgrade;
+    if (!pending || !pending.hostVersion || !pending.guestVersion) return '';
+    identity.state.pendingUpgrade = null;
+    identity.save();
+    if (Date.now() - Number(pending.at || 0) > 3 * 60 * 60 * 1000) return '';
+    await new Promise((resolve) => setTimeout(resolve, 2600));
+    const home = localIds()[0];
+    if (!home) return '';
+    let line = '';
+    try {
+      line = await chat.visitVoice({
+        mode: 'upgrade-return',
+        selfVersion: pending.guestVersion,
+        otherVersion: pending.hostVersion,
+        otherName: pending.hostKidName || '邻居家',
+      });
+    } catch { line = ''; }
+    if (!line) return '';
+    identity.addKidMemory('kid', line);
+    identity.pushBubble({ petId: home, kind: 'parent-voice', text: line, durationMs: 11000 });
+    log('info', `[dsh-desk-kid] kid reminded parent to upgrade: v${pending.guestVersion} -> v${pending.hostVersion}`);
+    return line;
   }
 
   /**
@@ -1203,6 +1334,7 @@ export function apply(ctx, config) {
       for (const petId of localIds()) {
         identity.pushBubble({ petId, kind: 'greet', text: '我回来啦～', durationMs: 6000 });
       }
+      void maybeSpeakUpgradeReminder();
     }
     return body;
   }
@@ -1272,17 +1404,72 @@ export function apply(ctx, config) {
       && !guests.some((g) => g.fromInstanceId === p.instanceId));
   }
 
-  /** Execute one parsed parent command. Returns `{ handled, reply, ... }` or null. */
-  async function runParentCommand(action) {
+  /** How long the host family gets to see/hear her goodbye before she actually leaves. */
+  function voiceGraceMs(line) {
+    const override = Number(process.env.DSH_DESK_KID_VOICE_GRACE_MS);
+    if (Number.isFinite(override) && override >= 0) return Math.min(15000, override);
+    return Math.min(6500, Math.max(3500, bubbleDuration(String(line || ''))));
+  }
+
+  /** Execute one parsed parent command. Returns `{ handled, reply, spoken?, ... }` or null. */
+  async function runParentCommand(action, parentText = '') {
     if (!action) return null;
     const awayVisits = Object.entries(identity.state.outgoingVisits || {});
     const isAway = awayVisits.length > 0;
+    const hostKidNameFor = (visit) => identity.state.peers[visit.peerInstanceId]?.kidName || visit.peerName || '好朋友';
     if (action.type === 'recall') {
       if (!isAway) return { handled: true, reply: commandPick(['我就在家呀～', '我没出门呀，一直在家里陪你呢～']) };
+      // First let her say goodbye at the host's home because the parent called her home;
+      // keep her there long enough for that line to be seen before actually recalling her.
+      let spoken = '';
+      let lineSent = false;
+      try {
+        spoken = await chat.visitVoice({
+          mode: 'recall',
+          parentMessage: parentText,
+          peerName: hostKidNameFor(awayVisits[0][1]),
+        });
+        if (spoken) {
+          const sent = await Promise.all(awayVisits.map(([, visit]) => chat.sayAtVisit(visit.peerInstanceId, spoken, {
+            kind: 'parent-voice',
+            targetGuestId: (visit.guestIds || [])[0] || '',
+          }).catch(() => false)));
+          lineSent = sent.some(Boolean);
+        }
+      } catch (error) { log('warn', `[dsh-desk-kid] visit goodbye line failed: ${error?.message || error}`); }
+      if (lineSent) await new Promise((resolve) => setTimeout(resolve, voiceGraceMs(spoken)));
       const recall = await recallAwayForChat();
       log('info', `[dsh-desk-kid] parent asked kid home in chat; recalled ${recall.okCount}/${recall.total}`);
-      if (recall.ok) return { handled: true, reply: commandPick(['好，我这就回来～', '马上回来，等我呀～', '听到啦，我这就往家走～']), recalled: true };
-      return { handled: true, reply: '呜…我听到啦，可是这边好像没回应，我暂时回不去…', recalled: false };
+      if (recall.ok) return { handled: true, reply: commandPick(['好，我这就回来～', '马上回来，等我呀～', '听到啦，我这就往家走～']), recalled: true, ...(lineSent ? { spoken } : {}) };
+      return { handled: true, reply: '呜…我听到啦，可是这边好像没回应，我暂时回不去…', recalled: false, ...(lineSent ? { spoken } : {}) };
+    }
+    if (action.type === 'relay') {
+      if (!isAway) return { handled: true, reply: commandPick(['我现在就在家呀，不用带话啦～', '我没在别人家串门呀，等我去串门再帮你带话～']) };
+      const visit = awayVisits[0][1];
+      const house = visit.peerName || '邻居';
+      let line = '';
+      try {
+        line = await chat.visitVoice({
+          mode: action.mode === 'ask' ? 'relay-ask' : 'relay-tell',
+          parentMessage: parentText,
+          content: action.content,
+          peerName: hostKidNameFor(visit),
+        });
+      } catch (error) { log('warn', `[dsh-desk-kid] relay line failed: ${error?.message || error}`); }
+      if (!line) return { handled: true, reply: '呜…我不知道该怎么转告，等会儿再说好吗？' };
+      let sent = false;
+      try {
+        sent = await chat.sayAtVisit(visit.peerInstanceId, line, {
+          kind: 'parent-voice',
+          targetGuestId: (visit.guestIds || [])[0] || '',
+        });
+      } catch { sent = false; }
+      if (!sent) return { handled: true, reply: '呜…「' + house + '」那边现在没回应，话没带到…' };
+      return {
+        handled: true,
+        reply: action.mode === 'ask' ? '好呀，我问问「' + house + '」的家长～' : '好呀，我跟「' + house + '」的家长说一下～',
+        spoken: line,
+      };
     }
     if (action.type === 'where') {
       if (isAway) { const v = awayVisits[0][1]; return { handled: true, reply: '我在「' + (v.peerName || '邻居') + '」家玩呢～' }; }
@@ -1290,7 +1477,7 @@ export function apply(ctx, config) {
       return { handled: true, reply: commandPick(['我在家呀～', '我就在家陪着你呀～']) };
     }
     if (action.type === 'help') {
-      return { handled: true, reply: '你可以叫我：「出去玩」「去小蓝家玩」「回来」「吃小鱼干」「给小蓝送奶茶」「跟小蓝猜拳」「跟小蓝聊两句」「休息一下」「随机来一个」「跳个舞」「改名叫豆豆」「换成抹茶色」「大一点」「送客人回家」，也可以问「你在哪」。' };
+      return { handled: true, reply: '你可以叫我：「出去玩」「去小蓝家玩」「回来」「吃小鱼干」「给小蓝送奶茶」「跟小蓝猜拳」「跟小蓝聊两句」「休息一下」「随机来一个」「跳个舞」「改名叫豆豆」「换成抹茶色」「大一点」「送客人回家」，串门时还可以说「问下他家长…」「跟他家长说一下…」，也可以问「你在哪」。' };
     }
     if (isAway) {
       const v = awayVisits[0][1];
@@ -1668,12 +1855,13 @@ export function apply(ctx, config) {
         const action = parseParentCommand(parentText);
         let res = null;
         if (action) {
-          const out = await runParentCommand(action);
+          const out = await runParentCommand(action, parentText);
           if (out && out.handled) {
             const reply = String(out.reply || '').slice(0, 240);
             identity.addKidMemory('parent', parentText);
+            if (out.spoken) identity.addKidMemory('kid', String(out.spoken).slice(0, 240));
             if (reply) identity.addKidMemory('kid', reply);
-            res = { ok: true, text: reply, kidName: identity.state.localPets?.[0]?.name || '大肥鱼', parentTitle: identity.state.parentTitle || '家长', action: action.type, ...(out.recalled !== undefined ? { recalled: out.recalled } : {}) };
+            res = { ok: true, text: reply, kidName: identity.state.localPets?.[0]?.name || '大肥鱼', parentTitle: identity.state.parentTitle || '家长', action: action.type, ...(out.recalled !== undefined ? { recalled: out.recalled } : {}), ...(out.spoken ? { spoken: String(out.spoken).slice(0, 240) } : {}) };
           }
         }
         if (!res) res = await chat.kidChat(body.text);
@@ -1802,6 +1990,8 @@ export function apply(ctx, config) {
       visitChatTimers.clear();
       for (const timer of visitPlayTimers.values()) clearTimeout(timer);
       visitPlayTimers.clear();
+      for (const timer of visitVersionTimers.values()) clearTimeout(timer);
+      visitVersionTimers.clear();
       try { cloud.stop(); } catch { /* ignore */ }
       for (const entry of workStates.values()) if (entry.timer) clearTimeout(entry.timer);
       workStates.clear();
