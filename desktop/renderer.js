@@ -155,22 +155,39 @@
     return Math.min(1.4, Math.max(1, 1 / s));
   }
 
+  // Bubble sits just above the kid's head (in #pet's unscaled stage units) instead of
+  // being pinned to the top of the window. The gap and top margin stay small on screen
+  // at every pet size; a tall bubble is scaled down enough to fit above the head.
+  const BUBBLE_GAP = 10; // stage px between the bubble bottom and the kid's visual top
+  const BUBBLE_TOP_MARGIN = 6; // stage px kept free below the top window edge
+
   /**
-   * Size the bubble so it always fits in the strip above the kid's head. The bubble
-   * lives in #pet's scaled coordinate space, so on-screen its height is
+   * Measure the bubble's actual height, shrink it only when it would not fit in the
+   * strip above the kid's head, then anchor its bottom edge `BUBBLE_GAP` above the kid.
+   * The bubble lives in #pet's scaled coordinate space, so on-screen its height is
    * offsetHeight * (petSize/462) * --bs while the strip is charY * (petSize/462);
-   * cancel the pet scale and the rule is simply offsetHeight * --bs <= charY.
+   * cancelling the pet scale, fitting means offsetHeight * --bs <= charY - gap - margin.
+   * Short bubbles therefore sit right above the head (no huge empty gap) and tall ones
+   * never get clipped by the top of the window or covered by the kid.
    */
   function applyBubbleScale() {
     const base = bubbleScale(petSize);
+    const gap = BUBBLE_GAP;
+    const topMargin = BUBBLE_TOP_MARGIN;
+    const room = Math.max(40, layout.charY - gap - topMargin);
     let bs = base;
+    let h = 0;
     if (bubbleEl.style.display !== 'none') {
-      const h = bubbleEl.offsetHeight || 0;
-      const room = Math.max(60, layout.charY - 10);
-      if (h > 0 && h * bs > room) bs = Math.max(0.5, room / h);
+      h = bubbleEl.offsetHeight || 0;
+      if (h > 0 && h * bs > room) bs = Math.max(0.35, room / h);
     }
     bubbleEl.style.setProperty('--bs', String(bs));
     bubbleEl.dataset.bs = String(bs);
+    // `top` is in the unscaled stage coordinate space; the parent #pet applies petSize/462.
+    const top = h > 0 ? Math.max(topMargin, layout.charY - gap - h * bs) : topMargin;
+    bubbleEl.style.top = top + 'px';
+    bubbleEl.dataset.gap = String(gap);
+    bubbleEl.dataset.top = String(Math.round(top));
   }
 
   function applyPetSize(size) {

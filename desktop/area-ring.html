@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>dsh-desk-kid play area</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #outline {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  polygon {
+    fill: rgba(252, 211, 77, .055);
+    stroke: rgba(252, 211, 77, .94);
+    stroke-width: 2.5;
+    stroke-dasharray: 7 6;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    filter: drop-shadow(0 0 3px rgba(52, 32, 0, .35)) drop-shadow(0 0 10px rgba(252, 211, 77, .20));
+  }
+</style>
+</head>
+<body>
+<svg id="outline" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <polygon id="poly" points=""></polygon>
+</svg>
+<script>
+(function () {
+  var bridge = window.areaBridge;
+  var svg = document.getElementById('outline');
+  var poly = document.getElementById('poly');
+  if (!bridge) return;
+  bridge.onRing(function (payload) {
+    if (!payload || !Array.isArray(payload.points) || payload.points.length < 3) return;
+    svg.setAttribute('viewBox', '0 0 ' + Number(payload.width) + ' ' + Number(payload.height));
+    poly.setAttribute('points', payload.points.map(function (p) { return p.x + ',' + p.y; }).join(' '));
+  });
+})();
+</script>
+</body>
+</html>

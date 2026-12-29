@@ -15,7 +15,8 @@ const LOCAL_URL = process.env.DSH_DESK_KID_LOCAL_URL || '';
 const LOCAL_TOKEN = process.env.DSH_DESK_KID_LOCAL_TOKEN || '';
 const POSITION_FILE = process.env.DSH_DESK_KID_WINDOW_FILE || '';
 const LOG_FILE = process.env.DSH_DESK_KID_HELPER_LOG || '';
-const CIRCLE_FILE = POSITION_FILE ? path.join(path.dirname(POSITION_FILE), 'play-circle.json') : '';
+const AREA_FILE = POSITION_FILE ? path.join(path.dirname(POSITION_FILE), 'play-area.json') : '';
+const LEGACY_CIRCLE_FILE = POSITION_FILE ? path.join(path.dirname(POSITION_FILE), 'play-circle.json') : '';
 const ACTIONS_DIR = path.join(__dirname, '..', 'assets', 'actions');
 let ACTIONS = null;
 try {
@@ -59,7 +60,7 @@ const HEAD = 180;
 const H = 380 + HEAD;
 const PET_SIZE_MIN = 260;
 const PET_SIZE_MAX = 720;
-const CIRCLE_PAD = 10; // transparent margin around the drawn circle ring (px)
+const AREA_PAD = 10; // transparent margin around the outline window (px)
 // Visual character bbox inside the window (video top 96 + HEAD, original alpha bbox
 // normalized 0.333..0.667 x, 0.175..0.925 y).
 const CHAR_BOX = { x: 150, y: 138, w: 162, h: 204 };
@@ -83,10 +84,13 @@ let wanderTimer = null;
 let pendingState = null;
 let latestState = null;
 let lastWorkState = '';
-let playCircle = null; // { cx, cy, r } in desktop coordinates; constrains the local kid's auto-walks
-let circlePicker = null; // full-screen "draw a circle" overlay window
-let circlePickerContext = null; // { area, minR } while the overlay is open
-let circleRing = null; // click-through ring drawn on the desktop while a circle exists
+let playArea = null; // { points: [{x,y}] } in desktop coordinates; constrains the local kid's auto-walks
+let areaPicker = null; // full-screen draw/move overlay window
+let areaPickerContext = null; // { area, mode, entry } while the overlay is open
+let areaRing = null; // click-through outline window (hidden until the cursor is over the kid)
+let areaRingShown = false;
+let areaRingHovered = false;
+let areaRingHideTimer = null;
 
 function log(line) {
   if (!LOG_FILE) return;
@@ -206,89 +210,260 @@ function pathIsClear(entry, fromX, fromY, toX, toY, others, margin, escape) {
   return true;
 }
 
-// ---- play circle: a drawn fence for automatic wandering ----------------------
-// The circle lives in desktop (DIP) coordinates and is saved next to the pet positions.
-// Only the local kid's automatic walks obey it; guests and manual drags are unrestricted.
-// If the kid is dragged outside, the next automatic walk simply returns her inside.
+// ---- play area: a hand-drawn fence for automatic wandering --------------------
+// The region is a simple closed polygon in desktop (DIP) coordinates, drawn freehand
+// from the local kid's right-click menu. It only constrains our own kid's automatic
+// walks; guests, manual drags and the departure walk are unrestricted. If the kid is
+// dragged outside, the next automatic walk simply heads back inside.
+
+function pointInPolygon(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x; const yi = pts[i].y; const xj = pts[j].x; const yj = pts[j].y;
+    const hit = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi);
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+function cross2(o, a, b) {
+  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+function pointOnSegment(p, a, b) {
+  return Math.min(a.x, b.x) - 1e-9 <= p.x && p.x <= Math.max(a.x, b.x) + 1e-9
+    && Math.min(a.y, b.y) - 1e-9 <= p.y && p.y <= Math.max(a.y, b.y) + 1e-9
+    && Math.abs(cross2(a, b, p)) <= 1e-7;
+}
+
+/** Closed segments intersect (including touching/collinear overlap). */
+function segmentsIntersect(a, b, c, d) {
+  const d1 = cross2(c, d, a); const d2 = cross2(c, d, b);
+  const d3 = cross2(a, b, c); const d4 = cross2(a, b, d);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return true;
+  if (Math.abs(d1) < 1e-9 && pointOnSegment(a, c, d)) return true;
+  if (Math.abs(d2) < 1e-9 && pointOnSegment(b, c, d)) return true;
+  if (Math.abs(d3) < 1e-9 && pointOnSegment(c, a, b)) return true;
+  if (Math.abs(d4) < 1e-9 && pointOnSegment(d, a, b)) return true;
+  return false;
+}
+
+function polygonArea(pts) {
+  let s = 0;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) s += pts[j].x * pts[i].y - pts[i].x * pts[j].y;
+  return Math.abs(s) / 2;
+}
+
+function polygonBBox(pts) {
+  let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
+  for (const p of pts) { if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x; if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; }
+  return { minX, minY, maxX, maxY };
+}
+
+/** A polygon with no self-intersections or self-touching edges (adjacent edges may share a vertex). */
+function polygonSimple(pts) {
+  const n = pts.length;
+  if (n < 3) return false;
+  for (let i = 0; i < n; i++) {
+    const a = pts[i]; const b = pts[(i + 1) % n];
+    if (a.x === b.x && a.y === b.y) return false;
+    for (let j = i + 1; j < n; j++) {
+      if (j === i || j === (i + 1) % n || i === (j + 1) % n) continue; // adjacent edges share a vertex
+      if (segmentsIntersect(a, b, pts[j], pts[(j + 1) % n])) return false;
+    }
+  }
+  return true;
+}
+
+function segmentIntersectsRect(a, b, x, y, w, h) {
+  const inside = (p) => p.x >= x && p.x <= x + w && p.y >= y && p.y <= y + h;
+  if (inside(a) || inside(b)) return true;
+  const c1 = { x, y }; const c2 = { x: x + w, y }; const c3 = { x: x + w, y: y + h }; const c4 = { x, y: y + h };
+  return segmentsIntersect(a, b, c1, c2) || segmentsIntersect(a, b, c2, c3) || segmentsIntersect(a, b, c3, c4) || segmentsIntersect(a, b, c4, c1);
+}
+
+/** True when the whole rectangle lies inside the polygon (corners in, no boundary crossing it). */
+function rectInsidePolygon(pts, x, y, w, h) {
+  if (w <= 0 || h <= 0) return false;
+  if (!pointInPolygon(x, y, pts) || !pointInPolygon(x + w, y, pts) || !pointInPolygon(x + w, y + h, pts) || !pointInPolygon(x, y + h, pts)) return false;
+  for (let i = 0; i < pts.length; i++) {
+    if (segmentIntersectsRect(pts[i], pts[(i + 1) % pts.length], x, y, w, h)) return false;
+  }
+  return true;
+}
 
 function charCenterAt(entry, x, y) {
   const r = charRectAt(entry, x, y);
   return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
 }
 
-function circleHalfDiagonal(entry) {
-  const r = charRectAt(entry, 0, 0);
-  return 0.5 * Math.hypot(r.w, r.h);
+function charInsideArea(entry, x, y, pts) {
+  const r = charRectAt(entry, x, y);
+  return rectInsidePolygon(pts, r.x, r.y, r.w, r.h);
 }
 
-/** Whole character (all four corners of its visual box) inside the circle? */
-function charInsideCircle(entry, x, y, circle) {
-  const c = charCenterAt(entry, x, y);
-  return Math.hypot(c.x - circle.cx, c.y - circle.cy) <= circle.r - circleHalfDiagonal(entry) + 1;
+/** Straight walk inside the region: the whole character must stay inside at every step. */
+function pathInsideArea(entry, fromX, fromY, toX, toY, pts) {
+  const dist = Math.hypot(toX - fromX, toY - fromY);
+  const steps = Math.max(4, Math.ceil(dist / 24));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const r = charRectAt(entry, Math.round(fromX + (toX - fromX) * t), Math.round(fromY + (toY - fromY) * t));
+    if (!rectInsidePolygon(pts, r.x, r.y, r.w, r.h)) return false;
+  }
+  return true;
 }
 
 /**
- * Pick a walk destination for the kid inside the play circle. A circle is convex, so a
- * straight walk between two points whose character box fits in the circle never crosses
- * the fence. If the circle is too tight for a free stroll, simply aim for its centre.
- * Returns {tx, ty} in window coordinates, or null when it is not possible (crowded / too small).
+ * Pick a walk destination for the kid inside an arbitrary region. The whole character
+ * box must fit inside the polygon, and when the kid starts inside, every sampled point
+ * of the straight path must stay inside too (concave shapes can have an outside notch
+ * between two inside spots). If the kid is outside, only the destination is required
+ * inside, so the next automatic walk brings her home. Returns {tx, ty} or null.
  */
-function pickCircleTarget(entry, x, y, circle, others, margin, stacked, random = Math.random) {
-  const halfDiag = circleHalfDiagonal(entry);
-  const innerR = circle.r - halfDiag;
-  const c = charCenterAt(entry, x, y);
+function pickAreaTarget(entry, x, y, pts, bbox, others, margin, stacked, random = Math.random) {
+  const r0 = charRectAt(entry, 0, 0);
   const scale = entry.width / W;
-  const toWindow = (px, py) => ({
-    tx: Math.round(px - (CHAR_BOX.x + CHAR_BOX.w / 2) * scale),
-    ty: Math.round(py - (CHAR_TOP + CHAR_BOX.h / 2) * scale),
-  });
-  const fits = (t) => charInsideCircle(entry, t.tx, t.ty, circle) && pathIsClear(entry, x, y, t.tx, t.ty, others, margin, stacked);
-  if (innerR <= 12) {
-    const center = toWindow(circle.cx, circle.cy);
-    if (Math.abs(center.tx - x) < 2 && Math.abs(center.ty - y) < 2) return null;
-    return fits(center) ? center : null;
+  const offX = (CHAR_BOX.x + CHAR_BOX.w / 2) * scale;
+  const offY = (CHAR_TOP + CHAR_BOX.h / 2) * scale;
+  const start = charCenterAt(entry, x, y);
+  const startInside = charInsideArea(entry, x, y, pts);
+  const minCx = bbox.minX + r0.w / 2; const maxCx = bbox.maxX - r0.w / 2;
+  const minCy = bbox.minY + r0.h / 2; const maxCy = bbox.maxY - r0.h / 2;
+  if (maxCx <= minCx || maxCy <= minCy) return null;
+  const toWindow = (cx, cy) => ({ tx: Math.round(cx - offX), ty: Math.round(cy - offY) });
+  const minMove = Math.min(100, Math.max(24, Math.min(r0.w, r0.h) * 0.25));
+  const ok = (t, checkPath) => {
+    const r = charRectAt(entry, t.tx, t.ty);
+    if (!rectInsidePolygon(pts, r.x, r.y, r.w, r.h)) return false;
+    if (checkPath && !pathInsideArea(entry, x, y, t.tx, t.ty, pts)) return false;
+    return pathIsClear(entry, x, y, t.tx, t.ty, others, margin, stacked);
+  };
+  for (let attempt = 0; attempt < 56; attempt++) {
+    const cx = minCx + random() * (maxCx - minCx);
+    const cy = minCy + random() * (maxCy - minCy);
+    if (Math.hypot(cx - start.x, cy - start.y) < minMove) continue;
+    const t = toWindow(cx, cy);
+    if (ok(t, startInside)) return t;
   }
-  const minMove = Math.min(140, innerR * 0.55);
-  for (let attempt = 0; attempt < 24; attempt++) {
-    const angle = random() * Math.PI * 2;
-    const dist = innerR * Math.sqrt(random()) * 0.97;
-    const px = circle.cx + Math.cos(angle) * dist;
-    const py = circle.cy + Math.sin(angle) * dist;
-    if (Math.hypot(px - c.x, py - c.y) < minMove) continue;
-    const t = toWindow(px, py);
-    if (fits(t)) return t;
-  }
-  const center = toWindow(circle.cx, circle.cy);
-  if (Math.hypot(center.tx - x, center.ty - y) < 2) return null;
-  return fits(center) ? center : null;
-}
-
-function loadPlayCircle() {
-  playCircle = null;
-  try {
-    if (!CIRCLE_FILE || !fs.existsSync(CIRCLE_FILE)) return;
-    const parsed = JSON.parse(fs.readFileSync(CIRCLE_FILE, 'utf8'));
-    if (parsed && [parsed.cx, parsed.cy, parsed.r].every((n) => Number.isFinite(Number(n))) && Number(parsed.r) >= 40) {
-      playCircle = { cx: Math.round(Number(parsed.cx)), cy: Math.round(Number(parsed.cy)), r: Math.round(Number(parsed.r)) };
+  if (startInside) {
+    // Concave / narrow region: try short hops around the current spot before giving up.
+    for (const dist of [minMove, minMove * 0.55, minMove * 1.6]) {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + random() * 0.2;
+        const t = toWindow(start.x + Math.cos(ang) * dist, start.y + Math.sin(ang) * dist);
+        if (Math.abs(t.tx - x) < 2 && Math.abs(t.ty - y) < 2) continue;
+        if (ok(t, true)) return t;
+      }
     }
-  } catch { /* ignore corrupt circle file */ }
+  }
+  return null;
 }
 
-function savePlayCircle() {
-  if (!CIRCLE_FILE) return;
+/** Is there anywhere in this region where the whole character fits? Used to validate a new drawing. */
+function shapeFitsCharacter(entry, pts) {
+  const r0 = charRectAt(entry, 0, 0);
+  const bbox = polygonBBox(pts);
+  const scale = entry.width / W;
+  const offX = (CHAR_BOX.x + CHAR_BOX.w / 2) * scale;
+  const offY = (CHAR_TOP + CHAR_BOX.h / 2) * scale;
+  if (bbox.maxX - bbox.minX < r0.w || bbox.maxY - bbox.minY < r0.h) return false;
+  const step = Math.max(6, Math.round(Math.min(r0.w, r0.h) / 10));
+  for (let cy = bbox.minY + r0.h / 2; cy <= bbox.maxY - r0.h / 2 + 0.001; cy += step) {
+    for (let cx = bbox.minX + r0.w / 2; cx <= bbox.maxX - r0.w / 2 + 0.001; cx += step) {
+      const r = charRectAt(entry, Math.round(cx - offX), Math.round(cy - offY));
+      if (rectInsidePolygon(pts, r.x, r.y, r.w, r.h)) return true;
+    }
+  }
+  return false;
+}
+
+function pointSegmentDistance(p, a, b) {
+  const dx = b.x - a.x; const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  if (!len2) return Math.hypot(p.x - a.x, p.y - a.y);
+  let t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t));
+}
+
+/** Ramer–Douglas–Peucker: freehand mouse paths are noisy; a few dozen vertices are plenty. */
+function simplifyPath(points, epsilon = 2.5) {
+  if (!Array.isArray(points) || points.length <= 2) return (points || []).slice();
+  const keep = new Array(points.length).fill(false);
+  keep[0] = true; keep[points.length - 1] = true;
+  const stack = [[0, points.length - 1]];
+  while (stack.length) {
+    const [s, e] = stack.pop();
+    let maxD = 0; let idx = -1;
+    for (let i = s + 1; i < e; i++) {
+      const d = pointSegmentDistance(points[i], points[s], points[e]);
+      if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > epsilon && idx >= 0) { keep[idx] = true; stack.push([s, idx], [idx, e]); }
+  }
+  return points.filter((_, i) => keep[i]);
+}
+
+function cleanPolygon(points) {
+  const out = [];
+  for (const p of points) {
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) >= 2) out.push(p);
+  }
+  if (out.length > 1) {
+    const a = out[0]; const b = out[out.length - 1];
+    if (Math.hypot(a.x - b.x, a.y - b.y) < 2) out.pop();
+  }
+  return out;
+}
+
+function circleToPolygon(cx, cy, r, n = 48) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    pts.push({ x: Math.round(cx + Math.cos(a) * r), y: Math.round(cy + Math.sin(a) * r) });
+  }
+  return pts;
+}
+
+function loadPlayArea() {
+  playArea = null;
   try {
-    fs.mkdirSync(path.dirname(CIRCLE_FILE), { recursive: true });
-    if (!playCircle) {
-      if (fs.existsSync(CIRCLE_FILE)) fs.unlinkSync(CIRCLE_FILE);
+    if (AREA_FILE && fs.existsSync(AREA_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(AREA_FILE, 'utf8'));
+      const raw = Array.isArray(parsed && parsed.points) ? parsed.points : [];
+      const pts = cleanPolygon(raw.filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y))).map((p) => ({ x: Math.round(Number(p.x)), y: Math.round(Number(p.y)) })));
+      if (pts.length >= 3 && polygonSimple(pts) && polygonArea(pts) > 100) playArea = { points: pts };
       return;
     }
-    const tmp = `${CIRCLE_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ cx: playCircle.cx, cy: playCircle.cy, r: playCircle.r }, null, 2), 'utf8');
-    fs.renameSync(tmp, CIRCLE_FILE);
+    // Migrate the 0.7.0 circle file into an equivalent polygon once.
+    if (LEGACY_CIRCLE_FILE && fs.existsSync(LEGACY_CIRCLE_FILE)) {
+      const c = JSON.parse(fs.readFileSync(LEGACY_CIRCLE_FILE, 'utf8'));
+      if (c && [c.cx, c.cy, c.r].every((n) => Number.isFinite(Number(n))) && Number(c.r) >= 40) {
+        playArea = { points: circleToPolygon(Math.round(Number(c.cx)), Math.round(Number(c.cy)), Math.round(Number(c.r)), 48) };
+        savePlayArea();
+        try { fs.unlinkSync(LEGACY_CIRCLE_FILE); } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore corrupt area file */ }
+}
+
+function savePlayArea() {
+  if (!AREA_FILE) return;
+  try {
+    fs.mkdirSync(path.dirname(AREA_FILE), { recursive: true });
+    if (!playArea) {
+      if (fs.existsSync(AREA_FILE)) fs.unlinkSync(AREA_FILE);
+      return;
+    }
+    const tmp = `${AREA_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: 1, points: playArea.points }, null, 2), 'utf8');
+    fs.renameSync(tmp, AREA_FILE);
   } catch { /* ignore */ }
 }
 
-/** Make the local kid(s) take a fresh walk soon — used after drawing/clearing the circle or dragging out. */
+/** Make the local kid(s) take a fresh walk soon — after drawing/moving/clearing the area or dragging out. */
 function nudgeLocalPets(delay = 900) {
   for (const e of windows.values()) {
     if (!e.pet || e.pet.guest || e.win.isDestroyed()) continue;
@@ -297,16 +472,73 @@ function nudgeLocalPets(delay = 900) {
   }
 }
 
-/** Create / move / destroy the click-through ring drawn on the desktop. */
-function syncPlayCircleRing() {
-  if (!playCircle) {
-    if (circleRing && !circleRing.isDestroyed()) { try { circleRing.close(); } catch { /* ignore */ } }
-    circleRing = null;
+// Hover-to-reveal: the ring window exists whenever a region is set, but is only shown
+// while the cursor is over the local kid (with a short grace period so it doesn't blink).
+function hidePlayAreaRingNow() {
+  if (areaRingHideTimer) { clearTimeout(areaRingHideTimer); areaRingHideTimer = null; }
+  areaRingHovered = false;
+  if (areaRing && !areaRing.isDestroyed() && areaRingShown) {
+    try { areaRing.hide(); } catch { /* ignore */ }
+  }
+  areaRingShown = false;
+}
+
+function revealPlayAreaRing() {
+  if (!playArea || !areaRing || areaRing.isDestroyed()) return;
+  if (areaPicker && !areaPicker.isDestroyed()) return;
+  if (areaRingHideTimer) { clearTimeout(areaRingHideTimer); areaRingHideTimer = null; }
+  if (areaRingShown) return;
+  areaRingShown = true;
+  try { areaRing.showInactive(); } catch { /* ignore */ }
+}
+
+function scheduleHidePlayAreaRing() {
+  if (!areaRingShown || areaRingHideTimer) return;
+  areaRingHideTimer = setTimeout(() => {
+    areaRingHideTimer = null;
+    if (areaRingHovered) return;
+    if (areaRing && !areaRing.isDestroyed()) { try { areaRing.hide(); } catch { /* ignore */ } }
+    areaRingShown = false;
+  }, 220);
+  areaRingHideTimer.unref?.();
+}
+
+/** Cursor over the local kid's visible character (a little padding makes hovering forgiving). */
+function cursorOverLocalPet(cursor) {
+  for (const entry of windows.values()) {
+    if (!entry.pet || entry.pet.guest || entry.win.isDestroyed()) continue;
+    try {
+      const [px, py] = entry.win.getPosition();
+      const r = charRectAt(entry, px, py);
+      if (cursor.x >= r.x - 6 && cursor.x <= r.x + r.w + 6 && cursor.y >= r.y - 6 && cursor.y <= r.y + r.h + 6) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+function areaRingPayload() {
+  const bbox = polygonBBox(playArea.points);
+  return {
+    width: Math.ceil(bbox.maxX - bbox.minX) + AREA_PAD * 2,
+    height: Math.ceil(bbox.maxY - bbox.minY) + AREA_PAD * 2,
+    points: playArea.points.map((p) => ({ x: Math.round(p.x - bbox.minX) + AREA_PAD, y: Math.round(p.y - bbox.minY) + AREA_PAD })),
+  };
+}
+
+/** Create / update / destroy the click-through outline window. It starts hidden; hover reveals it. */
+function syncPlayAreaRing() {
+  if (!playArea) {
+    hidePlayAreaRingNow();
+    if (areaRing && !areaRing.isDestroyed()) { try { areaRing.close(); } catch { /* ignore */ } }
+    areaRing = null;
     return;
   }
-  const size = Math.ceil(playCircle.r * 2 + CIRCLE_PAD * 2);
-  const bounds = { x: Math.round(playCircle.cx - size / 2), y: Math.round(playCircle.cy - size / 2), width: size, height: size };
-  if (!circleRing || circleRing.isDestroyed()) {
+  const bbox = polygonBBox(playArea.points);
+  const width = Math.ceil(bbox.maxX - bbox.minX) + AREA_PAD * 2;
+  const height = Math.ceil(bbox.maxY - bbox.minY) + AREA_PAD * 2;
+  const bounds = { x: Math.round(bbox.minX) - AREA_PAD, y: Math.round(bbox.minY) - AREA_PAD, width, height };
+  hidePlayAreaRingNow();
+  if (!areaRing || areaRing.isDestroyed()) {
     const ring = new BrowserWindow({
       ...bounds,
       show: false,
@@ -324,58 +556,66 @@ function syncPlayCircleRing() {
       maximizable: false,
       enableLargerThanScreen: false,
       acceptFirstMouse: false,
-      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false, backgroundThrottling: false },
+      webPreferences: {
+        preload: path.join(__dirname, 'area-preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        backgroundThrottling: false,
+      },
     });
-    circleRing = ring;
+    areaRing = ring;
     try { ring.setAlwaysOnTop(true, 'floating'); } catch { try { ring.setAlwaysOnTop(true); } catch { /* ignore */ } }
     try { ring.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
     try { ring.setIgnoreMouseEvents(true, { forward: true }); } catch { try { ring.setIgnoreMouseEvents(true); } catch { /* ignore */ } }
-    ring.on('closed', () => { if (circleRing === ring) circleRing = null; });
+    ring.on('closed', () => { if (areaRing === ring) areaRing = null; });
     ring.webContents.once('did-finish-load', () => {
-      if (!ring.isDestroyed()) { try { ring.showInactive(); } catch { /* ignore */ } }
+      if (!ring.isDestroyed()) { try { ring.webContents.send('area:ring', areaRingPayload()); } catch { /* ignore */ } }
     });
-    ring.loadFile(path.join(__dirname, 'circle-ring.html')).catch(() => {});
+    ring.loadFile(path.join(__dirname, 'area-ring.html')).catch(() => {});
   } else {
-    try { circleRing.setBounds(bounds); } catch { /* ignore */ }
+    try { areaRing.setBounds(bounds); } catch { /* ignore */ }
+    try { areaRing.webContents.send('area:ring', areaRingPayload()); } catch { /* ignore */ }
   }
 }
 
-function clearPlayCircle(notifyEntry) {
-  playCircle = null;
-  savePlayCircle();
-  syncPlayCircleRing();
+function clearPlayArea(notifyEntry) {
+  playArea = null;
+  savePlayArea();
+  syncPlayAreaRing();
   const targets = notifyEntry ? [notifyEntry] : [...windows.values()];
   for (const e of targets) {
     if (e && e.pet && !e.pet.guest && !e.win.isDestroyed()) {
-      try { e.win.webContents.send('pet:notice', '活动圈擦掉啦，我又可以到处溜达啦～'); } catch { /* ignore */ }
+      try { e.win.webContents.send('pet:notice', '活动范围擦掉啦，我又可以到处溜达啦～'); } catch { /* ignore */ }
     }
   }
   nudgeLocalPets(1000);
-  log('play circle cleared');
+  log('play area cleared');
 }
 
-/** Full-screen overlay on the kid's display: press on the centre, drag out the radius, release to save. */
-function openCirclePicker(entry) {
+/** Full-screen overlay on the kid's display (draw) or the region's display (move). */
+function openAreaPicker(entry, mode = 'draw') {
   if (!entry || entry.win.isDestroyed()) return;
-  if (circlePicker && !circlePicker.isDestroyed()) { try { circlePicker.focus(); } catch { /* ignore */ } return; }
-  let x = 0; let y = 0;
-  try { [x, y] = entry.win.getPosition(); } catch { return; }
-  const display = displayOf(entry, x, y);
-  const area = display.workArea;
-  const scale = entry.width / W;
-  const halfDiag = 0.5 * Math.hypot(CHAR_BOX.w * scale, CHAR_BOX.h * scale);
-  const minR = Math.ceil(halfDiag + 36);
+  if (mode === 'move' && !playArea) return;
+  if (areaPicker && !areaPicker.isDestroyed()) { try { areaPicker.focus(); } catch { /* ignore */ } return; }
+  const moveMode = mode === 'move';
+  let display;
+  let area;
+  if (moveMode) {
+    const b = polygonBBox(playArea.points);
+    display = screen.getDisplayNearestPoint({ x: Math.round((b.minX + b.maxX) / 2), y: Math.round((b.minY + b.maxY) / 2) });
+    area = display.workArea;
+  } else {
+    let x = 0; let y = 0;
+    try { [x, y] = entry.win.getPosition(); } catch { return; }
+    display = displayOf(entry, x, y);
+    area = display.workArea;
+  }
+  const localPoints = playArea ? playArea.points.map((p) => ({ x: p.x - area.x, y: p.y - area.y })) : null;
   try {
     for (const e of windows.values()) if (e.walk) stopWalk(e, true);
   } catch { /* ignore */ }
-  const query = { width: String(area.width), height: String(area.height), minR: String(minR) };
-  if (playCircle) {
-    const lx = playCircle.cx - area.x;
-    const ly = playCircle.cy - area.y;
-    if (lx - playCircle.r >= 0 && ly - playCircle.r >= 0 && lx + playCircle.r <= area.width && ly + playCircle.r <= area.height) {
-      query.x = String(lx); query.y = String(ly); query.r = String(playCircle.r);
-    }
-  }
+  hidePlayAreaRingNow();
   const picker = new BrowserWindow({
     x: area.x,
     y: area.y,
@@ -396,53 +636,95 @@ function openCirclePicker(entry) {
     enableLargerThanScreen: false,
     acceptFirstMouse: true,
     webPreferences: {
-      preload: path.join(__dirname, 'circle-preload.cjs'),
+      preload: path.join(__dirname, 'area-preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
       backgroundThrottling: false,
     },
   });
-  circlePicker = picker;
-  circlePickerContext = { area, minR };
+  areaPicker = picker;
+  areaPickerContext = { area, mode: moveMode ? 'move' : 'draw', entry };
   try { picker.setAlwaysOnTop(true, 'screen-saver'); } catch { try { picker.setAlwaysOnTop(true); } catch { /* ignore */ } }
   try { picker.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
   picker.once('ready-to-show', () => { try { picker.show(); picker.focus(); } catch { /* ignore */ } });
+  picker.webContents.once('did-finish-load', () => {
+    if (!picker.isDestroyed()) {
+      try { picker.webContents.send('area:init', { width: area.width, height: area.height, mode: moveMode ? 'move' : 'draw', points: localPoints }); } catch { /* ignore */ }
+    }
+  });
   picker.on('closed', () => {
-    if (circlePicker === picker) { circlePicker = null; circlePickerContext = null; }
+    if (areaPicker === picker) { areaPicker = null; areaPickerContext = null; }
     nudgeLocalPets(900);
   });
   picker.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); try { picker.close(); } catch { /* ignore */ } }
   });
-  picker.loadFile(path.join(__dirname, 'circle.html'), { query }).catch(() => {});
-  log(`circle picker opened display=${display.id} area=${area.width}x${area.height} minR=${minR}`);
+  picker.loadFile(path.join(__dirname, moveMode ? 'area-move.html' : 'area.html')).catch(() => {});
+  log(`area ${moveMode ? 'move' : 'draw'} overlay opened display=${display.id} area=${area.width}x${area.height}`);
 }
 
-ipcMain.on('circle:cancel', (event) => {
-  if (!circlePicker || circlePicker.isDestroyed() || circlePicker.webContents !== event.sender) return;
-  try { circlePicker.close(); } catch { /* ignore */ }
+ipcMain.on('area:cancel', (event) => {
+  if (!areaPicker || areaPicker.isDestroyed() || areaPicker.webContents !== event.sender) return;
+  try { areaPicker.close(); } catch { /* ignore */ }
 });
 
-ipcMain.on('circle:save', (event, payload) => {
-  if (!circlePicker || circlePicker.isDestroyed() || circlePicker.webContents !== event.sender || !circlePickerContext || !payload) return;
-  const { area, minR } = circlePickerContext;
-  const lx = Number(payload.x); const ly = Number(payload.y); const rr = Number(payload.r);
-  if (![lx, ly, rr].every(Number.isFinite)) return;
-  const maxR = Math.max(0, Math.min(lx, ly, area.width - lx, area.height - ly) - 4);
-  const r = Math.round(Math.min(rr, maxR));
-  if (r < minR) return; // the overlay should never offer this; reject just in case
-  playCircle = { cx: Math.round(area.x + lx), cy: Math.round(area.y + ly), r };
-  savePlayCircle();
-  try { circlePicker.close(); } catch { /* ignore */ }
-  syncPlayCircleRing();
+ipcMain.on('area:save', (event, payload) => {
+  if (!areaPicker || areaPicker.isDestroyed() || areaPicker.webContents !== event.sender || !areaPickerContext || !payload) return;
+  const { area, mode, entry } = areaPickerContext;
+  if (mode !== 'draw' || !Array.isArray(payload.points)) return;
+  const reject = (message) => { try { event.sender.send('area:error', message); } catch { /* ignore */ } };
+  if (payload.points.length < 3 || payload.points.length > 4000) { reject('画得太短了：按住鼠标拖一圈，画一个闭合的区域'); return; }
+  const raw = payload.points
+    .filter((p) => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+    .map((p) => ({ x: Number(p.x), y: Number(p.y) }));
+  if (raw.length < 3) { reject('画得太短了：按住鼠标拖一圈，画一个闭合的区域'); return; }
+  const local = cleanPolygon(simplifyPath(raw, 2.5).map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) })));
+  if (local.length < 3) { reject('范围太小了，再画大一点'); return; }
+  if (!polygonSimple(local) || polygonArea(local) < 100) { reject('线条交叉了，请重新画一个简单的封闭形状，不要绕回来'); return; }
+  const global = cleanPolygon(local.map((p) => ({ x: Math.round(area.x + p.x), y: Math.round(area.y + p.y) })));
+  if (global.length < 3 || !polygonSimple(global)) { reject('线条交叉了，请重新画一个简单的封闭形状，不要绕回来'); return; }
+  if (!shapeFitsCharacter(entry, global)) { reject('这个范围太小了，装不下整只孩子——再画大一点（或换个更宽敞的地方）'); return; }
+  playArea = { points: global };
+  savePlayArea();
+  try { areaPicker.close(); } catch { /* ignore */ }
+  syncPlayAreaRing();
   nudgeLocalPets(700);
   for (const e of windows.values()) {
     if (e.pet && !e.pet.guest && !e.win.isDestroyed()) {
-      try { e.win.webContents.send('pet:notice', '活动圈画好啦，我以后就在圈里溜达～'); } catch { /* ignore */ }
+      try { e.win.webContents.send('pet:notice', '活动范围画好啦，我以后就在这里面溜达～'); } catch { /* ignore */ }
     }
   }
-  log(`play circle saved cx=${playCircle.cx} cy=${playCircle.cy} r=${playCircle.r}`);
+  log(`play area saved points=${global.length} bbox=${JSON.stringify(polygonBBox(global))}`);
+});
+
+ipcMain.on('area:move-save', (event, payload) => {
+  if (!areaPicker || areaPicker.isDestroyed() || areaPicker.webContents !== event.sender || !areaPickerContext || !payload || areaPickerContext.mode !== 'move' || !playArea) return;
+  const { area } = areaPickerContext;
+  const dx = Number(payload.dx); const dy = Number(payload.dy);
+  if (![dx, dy].every(Number.isFinite)) return;
+  const b = polygonBBox(playArea.points);
+  const minDx = area.x - b.minX; const maxDx = area.x + area.width - b.maxX;
+  const minDy = area.y - b.minY; const maxDy = area.y + area.height - b.maxY;
+  const moveX = Math.round(Math.min(Math.max(dx, Math.min(minDx, maxDx)), Math.max(minDx, maxDx)));
+  const moveY = Math.round(Math.min(Math.max(dy, Math.min(minDy, maxDy)), Math.max(minDy, maxDy)));
+  playArea = { points: playArea.points.map((p) => ({ x: Math.round(p.x + moveX), y: Math.round(p.y + moveY) })) };
+  savePlayArea();
+  try { areaPicker.close(); } catch { /* ignore */ }
+  syncPlayAreaRing();
+  nudgeLocalPets(700);
+  for (const e of windows.values()) {
+    if (e.pet && !e.pet.guest && !e.win.isDestroyed()) {
+      try { e.win.webContents.send('pet:notice', '活动范围的新位置记住啦～'); } catch { /* ignore */ }
+    }
+  }
+  log(`play area moved dx=${moveX} dy=${moveY}`);
+});
+
+ipcMain.on('area:remove', (event) => {
+  if (!areaPicker || areaPicker.isDestroyed() || areaPicker.webContents !== event.sender) return;
+  try { areaPicker.close(); } catch { /* ignore */ }
+  clearPlayArea();
 });
 
 function createPetWindow(pet, index, rawSize) {
@@ -685,10 +967,10 @@ ipcMain.on('pet:drag-end', (event) => {
   if (!entry) return;
   entry.dragging = false;
   entry.nextWalkAt = Date.now() + 10000 + Math.random() * 15000;
-  if (playCircle && entry.pet && !entry.pet.guest) {
+  if (playArea && entry.pet && !entry.pet.guest) {
     try {
       const [px, py] = entry.win.getPosition();
-      if (!charInsideCircle(entry, px, py, playCircle)) entry.nextWalkAt = Date.now() + 1200;
+      if (!charInsideArea(entry, px, py, playArea.points)) entry.nextWalkAt = Date.now() + 1200;
     } catch { /* ignore */ }
   }
   savePositions();
@@ -862,11 +1144,12 @@ ipcMain.on('pet:menu', (event) => {
         click: () => { void applySizePreset(size, label); },
       })),
     });
+    if (playArea) template.push({ label: '移动活动范围…', click: () => openAreaPicker(entry, 'move') });
     template.push({
-      label: playCircle ? '重画活动圈…' : '画活动圈…',
-      click: () => openCirclePicker(entry),
+      label: playArea ? '重画活动范围…' : '画活动范围…',
+      click: () => openAreaPicker(entry),
     });
-    if (playCircle) template.push({ label: '清除活动圈', click: () => clearPlayCircle(entry) });
+    if (playArea) template.push({ label: '删除活动范围', click: () => clearPlayArea(entry) });
     template.push({ type: 'separator' });
   }
 
@@ -930,7 +1213,7 @@ function stopWalk(entry, save = true) {
 
 function canWalkNow(entry) {
   if (!latestState || entry.dragging || entry.walk || entry.win.isDestroyed()) return false;
-  if (circlePicker && !circlePicker.isDestroyed()) return false; // don't wander while the circle is being drawn
+  if (areaPicker && !areaPicker.isDestroyed()) return false; // don't wander while the area is being drawn/moved
   if (latestState.dndEnabled === true) return false;
   if (latestState.nightSleepEnabled !== false) {
     const hour = new Date().getHours();
@@ -954,13 +1237,13 @@ function startWalk(entry) {
   const margin = Math.round(18 * (entry.width / W));
   const stacked = others.some((o) => rectsOverlap(charRectAt(entry, x, y), o, 0));
   let target = null;
-  // A play circle only fences our own kid's automatic wandering. Guests keep roaming
+  // A play area only fences our own kid's automatic wandering. Guests keep roaming
   // the whole screen, and the parent can still drag the kid anywhere. If the kid is
-  // outside the circle (dragged out, or a new circle was drawn elsewhere), the next
+  // outside the area (dragged out, or a new shape was drawn elsewhere), the next
   // automatic walk simply heads back inside it.
-  const circle = playCircle && entry.pet && !entry.pet.guest ? playCircle : null;
-  if (circle) {
-    target = pickCircleTarget(entry, x, y, circle, others, margin, stacked);
+  const region = playArea && entry.pet && !entry.pet.guest ? playArea : null;
+  if (region) {
+    target = pickAreaTarget(entry, x, y, region.points, polygonBBox(region.points), others, margin, stacked);
   } else {
     // Try a few random headings; keep the first one whose whole path is clear.
     for (let attempt = 0; attempt < 10 && !target; attempt++) {
@@ -976,7 +1259,7 @@ function startWalk(entry) {
     }
   }
   if (!target) {
-    // The screen / circle is crowded right now: stay put and try again a little later.
+    // The screen / area is crowded right now: stay put and try again a little later.
     entry.nextWalkAt = Date.now() + 4000 + Math.random() * 4000;
     return;
   }
@@ -1087,6 +1370,12 @@ function cursorTick() {
       }
     }
   }
+  // Reveal the outline only while the cursor is over our kid (short grace period so it
+  // does not blink when the cursor crosses a pixel edge); drawing/moving overlays hide it.
+  const overlayOpen = Boolean(areaPicker && !areaPicker.isDestroyed());
+  areaRingHovered = Boolean(playArea && !overlayOpen && cursorOverLocalPet(cursor));
+  if (areaRingHovered) revealPlayAreaRing();
+  else scheduleHidePlayAreaRing();
 }
 
 app.on('second-instance', () => app.exit(0));
@@ -1097,10 +1386,10 @@ app.on('window-all-closed', () => { /* keep polling so the pet can return from a
 app.whenReady().then(async () => {
   log('helper starting');
   loadPositions();
-  loadPlayCircle();
-  syncPlayCircleRing();
+  loadPlayArea();
+  syncPlayAreaRing();
   await pollHost();
-  if (playCircle) nudgeLocalPets(1800);
+  if (playArea) nudgeLocalPets(1800);
   pollTimer = setInterval(pollHost, 800);
   cursorTimer = setInterval(cursorTick, 60);
   wanderTimer = setInterval(wanderTick, 500);
@@ -1110,6 +1399,6 @@ app.on('before-quit', () => {
   if (pollTimer) clearInterval(pollTimer);
   if (cursorTimer) clearInterval(cursorTimer);
   if (wanderTimer) clearInterval(wanderTimer);
-  try { if (circlePicker && !circlePicker.isDestroyed()) circlePicker.destroy(); } catch { /* ignore */ }
-  try { if (circleRing && !circleRing.isDestroyed()) circleRing.destroy(); } catch { /* ignore */ }
+  try { if (areaPicker && !areaPicker.isDestroyed()) areaPicker.destroy(); } catch { /* ignore */ }
+  try { if (areaRing && !areaRing.isDestroyed()) areaRing.destroy(); } catch { /* ignore */ }
 });

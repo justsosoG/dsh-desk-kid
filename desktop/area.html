@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>画活动范围</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: rgba(15, 23, 42, .30);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    cursor: crosshair;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #hud {
+    position: fixed;
+    top: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    padding: 12px 24px 11px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    background: rgba(15, 23, 42, .88);
+    color: #f8fafc;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+  }
+  #hud strong { font-size: 17px; font-weight: 600; letter-spacing: .02em; }
+  #hud span { font-size: 13px; color: #cbd5e1; }
+  #hud em { font-style: normal; font-size: 12px; color: #fcd34d; }
+  #hud.warn em { color: #fca5a5; }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  .old {
+    fill: none;
+    stroke: rgba(255, 255, 255, .45);
+    stroke-width: 1.5;
+    stroke-dasharray: 6 8;
+    stroke-linejoin: round;
+  }
+  .live {
+    fill: none;
+    stroke: #fcd34d;
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    filter: drop-shadow(0 0 6px rgba(252, 211, 77, .45));
+  }
+  .live.closed { fill: rgba(252, 211, 77, .09); }
+  .start { fill: #fcd34d; filter: drop-shadow(0 0 5px rgba(252, 211, 77, .6)); }
+</style>
+</head>
+<body>
+<div id="hud">
+  <strong>画一个活动范围</strong>
+  <span>按住鼠标在桌面上画一圈，松开自动闭合 · Esc 取消</span>
+  <em id="hint">形状随意——只要把孩子的活动区域圈起来就行</em>
+</div>
+<svg id="stage" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <polygon id="old" class="old" points=""></polygon>
+  <polyline id="live" class="live" points=""></polyline>
+  <circle id="startDot" class="start" cx="0" cy="0" r="0"></circle>
+</svg>
+<script>
+(function () {
+  var bridge = window.areaBridge;
+  var svg = document.getElementById('stage');
+  var live = document.getElementById('live');
+  var oldShape = document.getElementById('old');
+  var startDot = document.getElementById('startDot');
+  var hint = document.getElementById('hint');
+  var hud = document.getElementById('hud');
+  var W = window.innerWidth || 1440;
+  var H = window.innerHeight || 900;
+  var active = false;
+  var pointerId = null;
+  var points = [];
+  var awaiting = false;
+
+  function setHint(text, warn) {
+    hint.textContent = text;
+    hud.classList.toggle('warn', Boolean(warn));
+  }
+  function clearDrawing() {
+    points = [];
+    live.setAttribute('points', '');
+    live.classList.remove('closed');
+    startDot.setAttribute('r', '0');
+    awaiting = false;
+  }
+  function render() {
+    if (!points.length) { live.setAttribute('points', ''); startDot.setAttribute('r', '0'); return; }
+    live.setAttribute('points', points.map(function (p) { return p.x + ',' + p.y; }).join(' '));
+    startDot.setAttribute('cx', String(points[0].x));
+    startDot.setAttribute('cy', String(points[0].y));
+    startDot.setAttribute('r', '4');
+  }
+
+  if (bridge) {
+    bridge.onInit(function (payload) {
+      if (!payload) return;
+      W = Math.max(100, Number(payload.width) || W);
+      H = Math.max(100, Number(payload.height) || H);
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      if (Array.isArray(payload.points) && payload.points.length >= 3) {
+        oldShape.setAttribute('points', payload.points.map(function (p) { return p.x + ',' + p.y; }).join(' '));
+      } else {
+        oldShape.setAttribute('points', '');
+      }
+    });
+    bridge.onError(function (message) {
+      awaiting = false;
+      clearDrawing();
+      setHint(message || '这个形状不行，请重新画一个', true);
+    });
+  }
+
+  window.addEventListener('pointerdown', function (ev) {
+    if (ev.button !== 0 || active) return;
+    if (awaiting) return;
+    active = true;
+    pointerId = ev.pointerId;
+    points = [{ x: Math.round(ev.clientX), y: Math.round(ev.clientY) }];
+    live.classList.remove('closed');
+    try { document.body.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    setHint('按住不放继续画，松开就闭合', false);
+    render();
+    ev.preventDefault();
+  });
+
+  window.addEventListener('pointermove', function (ev) {
+    if (!active || ev.pointerId !== pointerId) return;
+    var x = Math.round(ev.clientX);
+    var y = Math.round(ev.clientY);
+    var last = points[points.length - 1];
+    if (!last || Math.hypot(x - last.x, y - last.y) < 5) return;
+    if (points.length >= 1800) return;
+    points.push({ x: x, y: y });
+    render();
+  });
+
+  function finish(ev) {
+    if (!active || (ev && ev.pointerId !== pointerId)) return;
+    active = false;
+    try { document.body.releasePointerCapture(pointerId); } catch (e) { /* ignore */ }
+    pointerId = null;
+    if (ev && Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY)) {
+      var last = points[points.length - 1];
+      if (!last || Math.hypot(ev.clientX - last.x, ev.clientY - last.y) >= 2) points.push({ x: Math.round(ev.clientX), y: Math.round(ev.clientY) });
+    }
+    if (points.length < 3) {
+      clearDrawing();
+      setHint('画得太短了：按住鼠标拖一圈，把整只孩子圈起来', true);
+      return;
+    }
+    // Reject a straight scribble before asking the helper: it encloses no area at all.
+    var area2 = 0;
+    for (var i = 0, j = points.length - 1; i < points.length; j = i++) area2 += points[j].x * points[i].y - points[i].x * points[j].y;
+    if (Math.abs(area2) / 2 < 120) {
+      clearDrawing();
+      setHint('范围太小了，再画大一点（把整只孩子圈进去）', true);
+      return;
+    }
+    live.setAttribute('points', points.concat([points[0]]).map(function (p) { return p.x + ',' + p.y; }).join(' '));
+    live.classList.add('closed');
+    awaiting = true;
+    setHint('正在看看这个范围……', false);
+    bridge.save({ points: points });
+  }
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', function () {
+    if (!active) return;
+    active = false;
+    pointerId = null;
+    clearDrawing();
+    setHint('形状随意——只要把孩子的活动区域圈起来就行', false);
+  });
+  window.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); bridge.cancel(); }
+  });
+  window.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+})();
+</script>
+</body>
+</html>

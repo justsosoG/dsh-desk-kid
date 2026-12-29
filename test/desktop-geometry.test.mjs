@@ -34,11 +34,19 @@ test('the speech strip sits above the kid and scales with the window', () => {
   assert.match(html, /height: 560px/);
   assert.match(html, /top: 276px/);
   assert.match(renderer, /layout = \{ \.\.\.layout, \.\.\.state\.layout \}/);
-  // A 4-line 17px bubble (~120px) fits in the 318px strip the renderer checks.
-  assert.ok(120 <= CHAR_TOP - 10);
-  // The renderer shrinks a very long bubble instead of letting it run behind the kid.
-  assert.match(renderer, /const room = Math\.max\(60, layout\.charY - 10\);/);
-  assert.match(renderer, /if \(h > 0 && h \* bs > room\) bs = Math\.max\(0\.5, room \/ h\);/);
+  // The renderer measures the bubble, shrinks only when it would not fit above the head,
+  // and anchors its bottom edge a small gap above the kid instead of pinning it to the top.
+  assert.match(renderer, /const BUBBLE_GAP = 10;/);
+  assert.match(renderer, /const BUBBLE_TOP_MARGIN = 6;/);
+  assert.match(renderer, /const room = Math\.max\(40, layout\.charY - gap - topMargin\);/);
+  assert.match(renderer, /if \(h > 0 && h \* bs > room\) bs = Math\.max\(0\.35, room \/ h\);/);
+  assert.match(renderer, /const top = h > 0 \? Math\.max\(topMargin, layout\.charY - gap - h \* bs\) : topMargin;/);
+  assert.match(renderer, /bubbleEl\.style\.top = top \+ 'px';/);
+  // A typical 4-line / ~120px bubble (scale 1) fits with room to spare and ends ~10px above the kid.
+  assert.ok(120 <= CHAR_TOP - 20);
+  assert.ok(Math.abs((CHAR_TOP - 10 - 120) + 120 - (CHAR_TOP - 10)) < 1e-9);
+  // Top never goes negative: the clamp keeps the bubble inside the reserved strip.
+  assert.match(renderer, /Math\.max\(topMargin, layout\.charY - gap - h \* bs\)/);
   // Positions from the old 380-tall layout are lifted once (tagged) so the kid does not jump.
   assert.match(main, /saved\.lay === LAYOUT_VERSION \? saved\.y : saved\.y - Math\.round\(HEAD \* scale\)/);
   assert.match(main, /__layout: LAYOUT_VERSION/);

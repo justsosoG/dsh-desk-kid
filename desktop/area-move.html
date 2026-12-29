@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>移动活动范围</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: rgba(15, 23, 42, .30);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #hud {
+    position: fixed;
+    top: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    padding: 12px 24px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    background: rgba(15, 23, 42, .88);
+    color: #f8fafc;
+    text-align: center;
+    pointer-events: none;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .28);
+  }
+  #hud strong { font-size: 17px; font-weight: 600; letter-spacing: .02em; }
+  #hud span { font-size: 13px; color: #cbd5e1; }
+  #hud em { font-style: normal; font-size: 12px; color: #fcd34d; }
+  #hud.warn em { color: #fca5a5; }
+  #deleteBtn {
+    pointer-events: auto;
+    margin-top: 6px;
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(248, 113, 113, .55);
+    background: rgba(127, 29, 29, .55);
+    color: #fecaca;
+    font: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+  }
+  #deleteBtn:hover { background: rgba(185, 28, 28, .8); color: #fff; }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  .shape {
+    fill: rgba(252, 211, 77, .09);
+    stroke: #fcd34d;
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+    stroke-dasharray: 7 6;
+    filter: drop-shadow(0 0 6px rgba(252, 211, 77, .4));
+  }
+  .shape.dragging { fill: rgba(252, 211, 77, .15); cursor: grabbing; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <strong>移动活动范围</strong>
+  <span>按住区域内部拖动 · 松开保存 · Esc 取消</span>
+  <em id="hint">大小和形状不变，只挪位置</em>
+  <button id="deleteBtn" type="button">删除活动范围</button>
+</div>
+<svg id="stage" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <polygon id="shape" class="shape" points=""></polygon>
+</svg>
+<script>
+(function () {
+  var bridge = window.areaBridge;
+  var svg = document.getElementById('stage');
+  var shape = document.getElementById('shape');
+  var hint = document.getElementById('hint');
+  var hud = document.getElementById('hud');
+  var delBtn = document.getElementById('deleteBtn');
+  var W = window.innerWidth || 1440;
+  var H = window.innerHeight || 900;
+  var base = [];
+  var bbox = { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  var dx = 0;
+  var dy = 0;
+  var active = false;
+  var pointerId = null;
+  var startX = 0;
+  var startY = 0;
+
+  function setHint(text, warn) {
+    hint.textContent = text;
+    hud.classList.toggle('warn', Boolean(warn));
+  }
+  function render() {
+    shape.setAttribute('points', base.map(function (p) { return (p.x + dx) + ',' + (p.y + dy); }).join(' '));
+  }
+  function pointInPoly(px, py, pts) {
+    var inside = false;
+    for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      var xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+  if (bridge) {
+    bridge.onInit(function (payload) {
+      if (!payload || !Array.isArray(payload.points) || payload.points.length < 3) return;
+      W = Math.max(100, Number(payload.width) || W);
+      H = Math.max(100, Number(payload.height) || H);
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      base = payload.points.map(function (p) { return { x: Number(p.x), y: Number(p.y) }; });
+      bbox = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+      base.forEach(function (p) {
+        if (p.x < bbox.minX) bbox.minX = p.x; if (p.x > bbox.maxX) bbox.maxX = p.x;
+        if (p.y < bbox.minY) bbox.minY = p.y; if (p.y > bbox.maxY) bbox.maxY = p.y;
+      });
+      render();
+    });
+  }
+
+  function finish(ev) {
+    if (!active || (ev && ev.pointerId !== pointerId)) return;
+    active = false;
+    try { document.body.releasePointerCapture(pointerId); } catch (e) { /* ignore */ }
+    pointerId = null;
+    shape.classList.remove('dragging');
+    bridge.moveTo({ dx: dx, dy: dy });
+    setHint('新位置保存好啦', false);
+  }
+  window.addEventListener('pointerdown', function (ev) {
+    if (ev.button !== 0 || active || !base.length) return;
+    if (!pointInPoly(ev.clientX, ev.clientY, base.map(function (p) { return { x: p.x + dx, y: p.y + dy }; }))) {
+      setHint('请按住区域内部来拖动它', true);
+      return;
+    }
+    active = true;
+    pointerId = ev.pointerId;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    try { document.body.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
+    shape.classList.add('dragging');
+    setHint('拖动到合适的位置，松开保存', false);
+    ev.preventDefault();
+  });
+  window.addEventListener('pointermove', function (ev) {
+    if (!active || ev.pointerId !== pointerId) return;
+    var minDx = -bbox.minX;
+    var maxDx = W - bbox.maxX;
+    var minDy = -bbox.minY;
+    var maxDy = H - bbox.maxY;
+    dx = Math.round(Math.min(maxDx, Math.max(minDx, ev.clientX - startX)));
+    dy = Math.round(Math.min(maxDy, Math.max(minDy, ev.clientY - startY)));
+    render();
+  });
+  window.addEventListener('pointerup', finish);
+  window.addEventListener('pointercancel', function () {
+    if (!active) return;
+    active = false;
+    pointerId = null;
+    shape.classList.remove('dragging');
+    setHint('按住区域内部拖动 · 松开保存 · Esc 取消', false);
+  });
+  delBtn.addEventListener('pointerdown', function (ev) { ev.stopPropagation(); });
+  delBtn.addEventListener('click', function () { bridge.remove(); });
+  window.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); bridge.cancel(); }
+    if (ev.key === 'Delete' || ev.key === 'Backspace') { ev.preventDefault(); bridge.remove(); }
+  });
+  window.addEventListener('contextmenu', function (ev) { ev.preventDefault(); });
+})();
+</script>
+</body>
+</html>

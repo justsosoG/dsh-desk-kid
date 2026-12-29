@@ -36,6 +36,8 @@
   #bubble {
     display: none;
     position: absolute;
+    /* Set by renderer.js from the measured bubble height so it hugs the top of the kid's
+       head; 6px is only the fallback before the first layout pass. */
     top: 6px;
     left: 50%;
     /* #pet is scaled by petSize/462, which would shrink the text on small pets.
