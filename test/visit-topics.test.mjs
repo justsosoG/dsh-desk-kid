@@ -125,11 +125,12 @@ test('two consecutive visits get different seeds, recent openings ride along in 
     // The list is capped at the 8 most recent openings.
     for (let n = 0; n < 8; n++) await chat.startConversation(guest.state.instanceId, { mode: 'visit', migrationId: `mx${n}`, turns: 2 });
     assert.equal(host.state.visitOpenings.length, 8);
-    // The opener-history field is local only: it is not part of the cloud projection whitelist
-    // (an opening may still legitimately appear inside the travelLog postcard, which is projected).
+    // Since cloud schema v2 the recent opening history travels (encrypted) with the kid so a
+    // moved kid does not repeat the same openings; it is still capped at 8.
     const proj = kidProjection(host.state);
-    assert.equal('visitOpenings' in proj, false);
-    assert.ok(!JSON.stringify(proj).includes('visitOpenings'));
+    assert.equal(Array.isArray(proj.visitOpenings), true);
+    assert.equal(proj.visitOpenings.length, 8);
+    assert.equal(proj.visitOpenings[0].text, host.state.visitOpenings[0].text);
 
     // Moving away / clearing the kid clears the local opener history too.
     host.clearKidForMove();

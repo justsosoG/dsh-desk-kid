@@ -45,10 +45,12 @@ test('friend memories are bounded, deduped, counted and stay local', () => {
     id.rememberFriendVisitEnd('peer-1');
     assert.equal(id.state.friendMemories['peer-1'].visitCount, 2);
     assert.ok(id.state.friendMemories['peer-1'].lastVisitAt > 0);
-    // Cloud projection is a whitelist: friend memories and live activity never leave the device.
+    // Cloud projection (encrypted blob) carries friend memories but never the live visit feed.
     id.state.visitActivity = { migrationId: 'm1', peerInstanceId: 'peer-1', peerName: 'Mac-B', lines: [{ role: 'friend', text: '秘密' }] };
     const proj = kidProjection(id.state);
-    assert.equal('friendMemories' in proj, false);
+    assert.equal('friendMemories' in proj, true);
+    assert.equal(proj.friendMemories['peer-1'].facts.length, 16);
+    assert.equal(proj.friendMemories['peer-1'].facts[15].text, '和zhang玩猜拳：第24局');
     assert.equal('visitActivity' in proj, false);
     assert.equal(JSON.stringify(proj).includes('秘密'), false);
     // Moving the kid away clears local personalization.

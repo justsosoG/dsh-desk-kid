@@ -1439,7 +1439,7 @@ window.__ModuleLoader__.load({
         if (!c.loggedIn) {
           cloudCard = h('div', { style: S.card },
             h('div', { style: S.row }, h('span', { style: S.subTitle }, '云端备份'), h('span', { style: S.muted }, c.baseUrl)),
-            h('div', { style: S.muted }, '登录后孩子会自动备份到云端（端到端加密，服务器只见密文）；换电脑时登录同一账号即可把孩子接回来。忘记密码无法找回，请牢记。'),
+            h('div', { style: S.muted }, '登录后孩子会自动备份到云端（端到端加密，服务器只见密文）；换电脑时登录同一账号即可把孩子接回来。会保存：孩子档案、性格与称呼、亲子/朋友记忆、家长画像、成长手账、好感与 token 统计、偏好设置（大小/毛色/串门/自动放风/勿扰/工作联动/收藏模型等）。不上云：密钥、登录令牌、邻居地址、设备身份和串门中的临时状态。忘记密码无法找回，请牢记。'),
             h('div', { style: S.actions },
               h('input', { style: S.input, type: 'text', placeholder: '用户名（3–32 位字母/数字/下划线）', value: cloudUser, autoComplete: 'username', maxLength: 32, onChange: (ev) => setCloudUser(ev.target.value) }),
               h('input', { style: S.input, type: 'password', placeholder: '密码（至少 8 位）', value: cloudPass, autoComplete: 'current-password', maxLength: 128, onChange: (ev) => setCloudPass(ev.target.value) }),
@@ -1473,7 +1473,7 @@ window.__ModuleLoader__.load({
               showBackup ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudPause }, c.paused ? '恢复自动备份' : '暂停自动备份') : null,
               c.cloud ? h('button', { style: S.btn, disabled: busyCloud, onClick: cloudDelete }, busy === 'cloud:delete' ? '删除中…' : '删除云端档案') : null,
               h('button', { style: S.btn, disabled: busyCloud, onClick: cloudLogout }, '退出登录')),
-            h('div', { style: S.muted }, '自动备份：登录即开启，内容变化后约 30 秒上传；端到端加密，忘记密码无法找回。'));
+            h('div', { style: S.muted }, '自动备份：登录即开启，内容变化后约 30 秒上传；端到端加密。保存孩子档案、记忆与画像、朋友共同回忆、成长手账、好感与 token 统计和偏好设置；不上云：密钥、令牌、邻居地址、设备身份与串门中的临时状态。忘记密码无法找回。'));
         }
       }
 
