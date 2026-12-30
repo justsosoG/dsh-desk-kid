@@ -84,7 +84,7 @@ let wanderTimer = null;
 let pendingState = null;
 let latestState = null;
 let lastWorkState = '';
-let playArea = null; // { points: [{x,y}] } in desktop coordinates; constrains the local kid's auto-walks
+let playArea = null; // { points: [{x,y}] } in desktop coordinates; constrains every kid's auto-walks (local + guests)
 let areaPicker = null; // full-screen draw/move overlay window
 let areaPickerContext = null; // { area, mode, entry } while the overlay is open
 let areaRing = null; // click-through outline window (hidden until the cursor is over the kid)
@@ -213,9 +213,10 @@ function pathIsClear(entry, fromX, fromY, toX, toY, others, margin, escape) {
 
 // ---- play area: a hand-drawn fence for automatic wandering --------------------
 // The region is a simple closed polygon in desktop (DIP) coordinates, drawn freehand
-// from the local kid's right-click menu. It only constrains our own kid's automatic
-// walks; guests, manual drags and the departure walk are unrestricted. If the kid is
-// dragged outside, the next automatic walk simply heads back inside.
+// from the local kid's right-click menu. It constrains EVERY kid on this desktop when
+// they auto-walk — our own kid and visiting guests alike. Manual drags and the local
+// kid's departure walk stay unrestricted. If a kid is outside (dragged out, or a new
+// shape/guest arrived elsewhere), the next automatic walk heads back inside.
 
 function pointInPolygon(px, py, pts) {
   let inside = false;
@@ -464,17 +465,17 @@ function savePlayArea() {
   } catch { /* ignore */ }
 }
 
-/** Make the local kid(s) take a fresh walk soon — after drawing/moving/clearing the area or dragging out. */
-function nudgeLocalPets(delay = 900) {
+/** Make every kid (local + guests) take a fresh walk soon — after drawing/moving/clearing the area or dragging out. */
+function nudgePets(delay = 900) {
   for (const e of windows.values()) {
-    if (!e.pet || e.pet.guest || e.win.isDestroyed()) continue;
+    if (!e.pet || e.win.isDestroyed()) continue;
     if (e.walk) stopWalk(e, true);
     e.nextWalkAt = Date.now() + delay + Math.random() * 600;
   }
 }
 
 // Hover-to-reveal: the ring window exists whenever a region is set, but is only shown
-// while the cursor is over the local kid (with a short grace period so it doesn't blink).
+// while the cursor is over any kid (with a short grace period so it doesn't blink).
 function hidePlayAreaRingNow() {
   if (areaRingHideTimer) { clearTimeout(areaRingHideTimer); areaRingHideTimer = null; }
   areaRingHovered = false;
@@ -504,10 +505,10 @@ function scheduleHidePlayAreaRing() {
   areaRingHideTimer.unref?.();
 }
 
-/** Cursor over the local kid's visible character (a little padding makes hovering forgiving). */
-function cursorOverLocalPet(cursor) {
+/** Cursor over any kid's visible character (local or guest; a little padding makes hovering forgiving). */
+function cursorOverPet(cursor) {
   for (const entry of windows.values()) {
-    if (!entry.pet || entry.pet.guest || entry.win.isDestroyed()) continue;
+    if (!entry.pet || entry.win.isDestroyed()) continue;
     try {
       const [px, py] = entry.win.getPosition();
       const r = charRectAt(entry, px, py);
@@ -590,7 +591,7 @@ function clearPlayArea(notifyEntry) {
       try { e.win.webContents.send('pet:notice', '活动范围擦掉啦，我又可以到处溜达啦～'); } catch { /* ignore */ }
     }
   }
-  nudgeLocalPets(1000);
+  nudgePets(1000);
   log('play area cleared');
 }
 
@@ -656,7 +657,7 @@ function openAreaPicker(entry, mode = 'draw') {
   });
   picker.on('closed', () => {
     if (areaPicker === picker) { areaPicker = null; areaPickerContext = null; }
-    nudgeLocalPets(900);
+    nudgePets(900);
   });
   picker.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); try { picker.close(); } catch { /* ignore */ } }
@@ -690,7 +691,7 @@ ipcMain.on('area:save', (event, payload) => {
   savePlayArea();
   try { areaPicker.close(); } catch { /* ignore */ }
   syncPlayAreaRing();
-  nudgeLocalPets(700);
+  nudgePets(700);
   for (const e of windows.values()) {
     if (e.pet && !e.pet.guest && !e.win.isDestroyed()) {
       try { e.win.webContents.send('pet:notice', '活动范围画好啦，我以后就在这里面溜达～'); } catch { /* ignore */ }
@@ -713,7 +714,7 @@ ipcMain.on('area:move-save', (event, payload) => {
   savePlayArea();
   try { areaPicker.close(); } catch { /* ignore */ }
   syncPlayAreaRing();
-  nudgeLocalPets(700);
+  nudgePets(700);
   for (const e of windows.values()) {
     if (e.pet && !e.pet.guest && !e.win.isDestroyed()) {
       try { e.win.webContents.send('pet:notice', '活动范围的新位置记住啦～'); } catch { /* ignore */ }
@@ -799,6 +800,23 @@ function createPetWindow(pet, index, rawSize) {
   });
   const entry = { win, hits: DEFAULT_HITS, ignoring: true, dragging: false, dx: 0, dy: 0, petId: pet.id, pet, petSize, width: winW, height: winH, walk: null, nextWalkAt: Date.now() + 9000 + Math.random() * 15000 };
   windows.set(pet.id, entry);
+  // A kid created outside the play area (a guest arriving, the local kid's saved spot
+  // now outside a newly drawn region, or after an area move) starts inside when there
+  // is room; if the region is full, they walk in on their next automatic walk.
+  if (playArea && !charInsideArea(entry, pos.x, pos.y, playArea.points)) {
+    try {
+      const others = otherCharRects(entry);
+      const margin = Math.round(18 * (entry.width / W));
+      const target = pickAreaTarget(entry, pos.x, pos.y, playArea.points, polygonBBox(playArea.points), others, margin, false);
+      if (target) {
+        pos = { x: target.tx, y: target.ty };
+        positions[pet.id] = { ...pos, lay: LAYOUT_VERSION };
+        try { win.setPosition(pos.x, pos.y); } catch { /* ignore */ }
+      } else {
+        entry.nextWalkAt = Date.now() + 1200 + Math.random() * 1200;
+      }
+    } catch { /* fall back to the normal walk schedule */ }
+  }
   log(`window created pet=${pet.id} at ${pos.x},${pos.y} size=${winW}x${winH}`);
   try { win.setAlwaysOnTop(true, 'floating'); } catch { win.setAlwaysOnTop(true); }
   try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
@@ -978,7 +996,7 @@ ipcMain.on('pet:drag-end', (event) => {
   if (!entry) return;
   entry.dragging = false;
   entry.nextWalkAt = Date.now() + 10000 + Math.random() * 15000;
-  if (playArea && entry.pet && !entry.pet.guest) {
+  if (playArea && entry.pet) {
     try {
       const [px, py] = entry.win.getPosition();
       if (!charInsideArea(entry, px, py, playArea.points)) entry.nextWalkAt = Date.now() + 1200;
@@ -1248,11 +1266,11 @@ function startWalk(entry) {
   const margin = Math.round(18 * (entry.width / W));
   const stacked = others.some((o) => rectsOverlap(charRectAt(entry, x, y), o, 0));
   let target = null;
-  // A play area only fences our own kid's automatic wandering. Guests keep roaming
-  // the whole screen, and the parent can still drag the kid anywhere. If the kid is
-  // outside the area (dragged out, or a new shape was drawn elsewhere), the next
-  // automatic walk simply heads back inside it.
-  const region = playArea && entry.pet && !entry.pet.guest ? playArea : null;
+  // A play area fences every kid's automatic wandering — our own kid AND visiting
+  // guests. The parent can still drag any kid anywhere; if a kid is outside the area
+  // (dragged out, or a new shape was drawn elsewhere), the next automatic walk simply
+  // heads back inside it.
+  const region = playArea;
   if (region) {
     target = pickAreaTarget(entry, x, y, region.points, polygonBBox(region.points), others, margin, stacked);
   } else {
@@ -1384,7 +1402,7 @@ function cursorTick() {
   // Reveal the outline only while the cursor is over our kid (short grace period so it
   // does not blink when the cursor crosses a pixel edge); drawing/moving overlays hide it.
   const overlayOpen = Boolean(areaPicker && !areaPicker.isDestroyed());
-  areaRingHovered = Boolean(playArea && !overlayOpen && cursorOverLocalPet(cursor));
+  areaRingHovered = Boolean(playArea && !overlayOpen && cursorOverPet(cursor));
   if (areaRingHovered) revealPlayAreaRing();
   else scheduleHidePlayAreaRing();
 }
@@ -1400,7 +1418,7 @@ app.whenReady().then(async () => {
   loadPlayArea();
   syncPlayAreaRing();
   await pollHost();
-  if (playArea) nudgeLocalPets(1800);
+  if (playArea) nudgePets(1800);
   pollTimer = setInterval(pollHost, 800);
   cursorTimer = setInterval(cursorTick, 60);
   wanderTimer = setInterval(wanderTick, 500);

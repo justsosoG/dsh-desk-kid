@@ -80,16 +80,28 @@ test('the play area is entered from the right-click menu with draw / move / redr
   assert.match(ring, /stroke-dasharray: 7 6/);
 });
 
-test('the region is persisted, migrates the old circle file, and auto-walks are fenced only for the local kid', () => {
+test('the region is persisted, migrates the old circle file, and auto-walks are fenced for the local kid and guests alike', () => {
   assert.match(main, /const AREA_FILE = POSITION_FILE \? path\.join\(path\.dirname\(POSITION_FILE\), 'play-area\.json'\) : '';/);
   assert.match(main, /const LEGACY_CIRCLE_FILE = POSITION_FILE \? path\.join\(path\.dirname\(POSITION_FILE\), 'play-circle\.json'\) : '';/);
   assert.match(main, /function loadPlayArea\(\)/);
   assert.match(main, /function savePlayArea\(\)/);
   assert.match(main, /circleToPolygon\(Math\.round\(Number\(c\.cx\)\), Math\.round\(Number\(c\.cy\)\), Math\.round\(Number\(c\.r\)\), 48\)/);
   assert.match(main, /loadPlayArea\(\);\n  syncPlayAreaRing\(\);/);
-  // Auto-walk target selection uses the polygon and only fences our own kid.
-  assert.match(main, /const region = playArea && entry\.pet && !entry\.pet\.guest \? playArea : null;/);
+  // Auto-walk target selection uses the polygon for every kid on this desktop.
+  assert.match(main, /const region = playArea;/);
   assert.match(main, /target = pickAreaTarget\(entry, x, y, region\.points, polygonBBox\(region\.points\), others, margin, stacked\);/);
+  // Guests are no longer excluded from the fence, nudging, dragging back, or the drawing overlay.
+  assert.equal(/const region = playArea[^;]*guest/.test(main), false);
+  assert.match(main, /function nudgePets\(delay = 900\) \{\n  for \(const e of windows\.values\(\)\) \{\n    if \(!e\.pet \|\| e\.win\.isDestroyed\(\)\) continue;/);
+  assert.equal(/function nudgePets[\s\S]{0,200}pet\.guest/.test(main), false);
+  assert.match(main, /if \(playArea && entry\.pet\) \{\n    try \{\n      const \[px, py\] = entry\.win\.getPosition\(\);/);
+  // A newly created kid (guest arriving / area moved) starts inside the area when there is room.
+  assert.match(main, /if \(playArea && !charInsideArea\(entry, pos\.x, pos\.y, playArea\.points\)\) \{/);
+  assert.match(main, /const target = pickAreaTarget\(entry, pos\.x, pos\.y, playArea\.points, polygonBBox\(playArea\.points\), others, margin, false\);/);
+  assert.match(main, /entry\.nextWalkAt = Date\.now\(\) \+ 1200 \+ Math\.random\(\) \* 1200;/);
+  assert.match(main, /nudgePets\(700\);/);
+  assert.match(main, /nudgePets\(1000\);/);
+  assert.match(main, /if \(playArea\) nudgePets\(1800\);/);
   assert.match(main, /if \(areaPicker && !areaPicker\.isDestroyed\(\)\) return false;/);
   // Manual drag outside → next automatic walk goes back inside.
   assert.match(main, /if \(!charInsideArea\(entry, px, py, playArea\.points\)\) entry\.nextWalkAt = Date\.now\(\) \+ 1200;/);
@@ -101,17 +113,18 @@ test('the region is persisted, migrates the old circle file, and auto-walks are 
   assert.match(main, /ipcMain\.on\('area:move-save'/);
   assert.match(main, /ipcMain\.on\('area:remove'/);
   assert.match(main, /playArea = \{ points: playArea\.points\.map\(\(p\) => \(\{ x: Math\.round\(p\.x \+ moveX\)/);
-  // Guests and the web fallback stay unrestricted; existing walk code remains for no-area mode.
+  // Existing walk code remains for no-area mode; the web fallback has no play area.
   assert.match(main, /if \(!pathIsClear\(entry, x, y, tx, ty, others, margin, stacked\)\) continue;/);
   const client = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
   assert.equal(client.includes('playArea'), false);
   assert.equal(client.includes('活动范围'), false);
 });
 
-test('hover-to-reveal: the outline window starts hidden and is only shown while the cursor is on the kid', () => {
-  assert.match(main, /function cursorOverLocalPet\(cursor\)/);
+test('hover-to-reveal: the outline window starts hidden and is only shown while the cursor is on a kid', () => {
+  assert.match(main, /function cursorOverPet\(cursor\)/);
+  assert.equal(/function cursorOverPet[\s\S]{0,220}pet\.guest/.test(main), false);
   assert.match(main, /const areaOverlayOpen = Boolean\(areaPicker && !areaPicker\.isDestroyed\(\)\);|const overlayOpen = Boolean\(areaPicker && !areaPicker\.isDestroyed\(\)\);/);
-  assert.match(main, /areaRingHovered = Boolean\(playArea && !overlayOpen && cursorOverLocalPet\(cursor\)\);/);
+  assert.match(main, /areaRingHovered = Boolean\(playArea && !overlayOpen && cursorOverPet\(cursor\)\);/);
   assert.match(main, /if \(areaRingHovered\) revealPlayAreaRing\(\);\n  else scheduleHidePlayAreaRing\(\);/);
   assert.match(main, /function revealPlayAreaRing\(\)/);
   assert.match(main, /function scheduleHidePlayAreaRing\(\)/);
