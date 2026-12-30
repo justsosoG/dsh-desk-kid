@@ -44,9 +44,16 @@ test('makeLogger keeps receiver binding and never throws', () => {
 test('standalone apply boots without dsh-pet and serves /status and /display', async () => {
   const home = mkdtempSync(join(tmpdir(), 'desk-kid-host-'));
   const previousHome = process.env.DSH_HOME;
-  const previousDesktop = process.env.DSH_PET_ROAM_DESKTOP;
+  const previousDesktop = process.env.DSH_DESK_KID_DESKTOP;
+  const legacyDesktop = process.env.DSH_PET_ROAM_DESKTOP;
+  const previousAutoDownload = process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD;
   process.env.DSH_HOME = home;
+  // The current env var is DSH_DESK_KID_DESKTOP; the legacy DSH_PET_ROAM_DESKTOP name is kept
+  // for old callers but no longer read. This test must not launch (or auto-download) Electron:
+  // another real desktop helper may already hold the single-instance lock.
+  process.env.DSH_DESK_KID_DESKTOP = '0';
   process.env.DSH_PET_ROAM_DESKTOP = '0';
+  process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD = '0';
   // Pre-adopt: this test covers the booted-with-a-kid path (fresh installs start empty).
   mkdirSync(join(home, 'dsh-desk-kid'), { recursive: true });
   writeFileSync(join(home, 'dsh-desk-kid', 'state.json'), JSON.stringify({ adopted: true }));
@@ -176,8 +183,12 @@ test('standalone apply boots without dsh-pet and serves /status and /display', a
     process.off('unhandledRejection', onUnhandled);
     if (previousHome === undefined) delete process.env.DSH_HOME;
     else process.env.DSH_HOME = previousHome;
-    if (previousDesktop === undefined) delete process.env.DSH_PET_ROAM_DESKTOP;
-    else process.env.DSH_PET_ROAM_DESKTOP = previousDesktop;
+    if (previousDesktop === undefined) delete process.env.DSH_DESK_KID_DESKTOP;
+    else process.env.DSH_DESK_KID_DESKTOP = previousDesktop;
+    if (legacyDesktop === undefined) delete process.env.DSH_PET_ROAM_DESKTOP;
+    else process.env.DSH_PET_ROAM_DESKTOP = legacyDesktop;
+    if (previousAutoDownload === undefined) delete process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD;
+    else process.env.DSH_DESK_KID_ELECTRON_AUTO_DOWNLOAD = previousAutoDownload;
     rmSync(home, { recursive: true, force: true });
   }
   assert.deepEqual(unhandled.map(String), []);
