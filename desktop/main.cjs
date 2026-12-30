@@ -871,8 +871,8 @@ function createPetWindow(pet, index, rawSize) {
       hits: DEFAULT_HITS,
       // The renderer drives work-state animations, night sleep and break reminders from
       // these flags — they must travel with every state message (they used to be omitted,
-      // so the kid never followed DSH work).
-      ...hostFlags(latestState),
+      // so the kid never followed DSH work). Guests are excluded from the host's work link.
+      ...hostFlags(latestState, pet.guest === true),
     });
     if (!win.isDestroyed()) {
       win.showInactive();
@@ -910,16 +910,25 @@ function applyPetSize(entry, rawSize) {
   log(`pet size -> ${petSize}px pet=${entry.petId}`);
 }
 
-/** DSH-driven flags the renderer needs from every display payload. */
-function hostFlags(state) {
+/**
+ * DSH-driven flags the renderer needs from every display payload. Only the household's own
+ * kid follows the host's DSH work state; a visiting guest is never driven by it (it still
+ * gets dnd / night / break-reminder settings so the host's quiet hours still apply).
+ */
+function hostFlags(state, guest = false) {
   const s = state || {};
-  return {
+  const flags = {
     workState: typeof s.workState === 'string' ? s.workState : 'idle',
     workLinkEnabled: s.workLinkEnabled !== false,
     dndEnabled: s.dndEnabled === true,
     nightSleepEnabled: s.nightSleepEnabled !== false,
     breakReminderMinutes: Number(s.breakReminderMinutes) > 0 ? Number(s.breakReminderMinutes) : 0,
   };
+  if (guest) {
+    flags.workState = 'idle';
+    flags.workLinkEnabled = false;
+  }
+  return flags;
 }
 
 function applyState(state) {
@@ -945,7 +954,7 @@ function applyState(state) {
     else applyPetSize(entry, petSize);
     entry.pet = pet;
     if (entry.win.webContents.isLoading()) return; // did-finish-load sends initial state
-    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS, ...hostFlags(state) });
+    if (!entry.win.isDestroyed()) entry.win.webContents.send('pet:state', { pet, bubble: latest, videoBase: VIDEO_BASE, videoBases: VIDEO_BASES, manifest: ACTIONS, petSize, layout: LAYOUT, hits: DEFAULT_HITS, ...hostFlags(state, pet.guest === true) });
   });
   // One-shot animation requested through chat (feed / rest): play it once per id on the
   // local kid (guests never take the parent's command). The text arrives as a normal bubble.

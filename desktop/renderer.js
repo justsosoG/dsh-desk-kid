@@ -126,7 +126,8 @@
   }
 
   function workAnim() {
-    if (!workLinkEnabled || dndEnabled) return null;
+    // Only our own kid mirrors DSH work states; visiting guests never do.
+    if (!workLinkEnabled || dndEnabled || (pet && pet.guest)) return null;
     return WORK_ANIMS[workState] || null;
   }
 

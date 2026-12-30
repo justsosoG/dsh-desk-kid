@@ -2,7 +2,22 @@
 
 本项目的版本变化记录在这里。版本号遵循语义化版本；npm 上的当前发布版本见 [dsh-desk-kid](https://www.npmjs.com/package/dsh-desk-kid)。
 
-> npm 上从 `0.4.4` 直接发布到 `0.9.0`（包含 `0.4.x`～`0.8.1` 的全部改动），再发布 `0.9.1`（含下面 0.9.1～0.9.3 开发改动）；当前版本为 `0.9.4`。
+> npm 上从 `0.4.4` 直接发布到 `0.9.0`（包含 `0.4.x`～`0.8.1` 的全部改动），再发布 `0.9.1`（含下面 0.9.1～0.9.3 开发改动）；当前版本为 `0.9.5`。
+
+## [0.9.5] - 2026-12-29
+
+### 变更
+
+- **只有自家孩子跟随 DSH 工作状态做动作**：
+  - 桌面 helper 的 `hostFlags(state, guest)` 对来访客人强制 `workState: 'idle'`、`workLinkEnabled: false`；自家孩子保持原有逐步联动（思考/工作/整理/等待/成功/出错）。
+  - 两处 `pet:state` 下发（窗口首次加载与每次轮询）都会按 `pet.guest` 传入；客人仍保留 `dndEnabled`、`nightSleepEnabled`、`breakReminderMinutes` 等宿主桌面设置。
+  - 渲染端额外兜底：`workAnim()` 遇到 `pet.guest` 直接返回 null，即使工作状态标志意外泄露也不会给客人播工作动画。
+  - 网页兜底本来就不跟随 DSH 工作状态，行为不变。
+
+### 测试
+
+- `npm test` 129/129。`test/work-link.test.mjs` 新增：对 `hostFlags` 求值验证本地孩子保留 `working`/联动开启、客人得到 `idle`/联动关闭且其他桌面标志保留；断言渲染端 `pet.guest` 拦截。
+- 真实 `desktop/renderer.js` 组件 Playwright 验证 7/7：本地孩子随 `working`/`thinking` 切到对应工作动画、勿扰时不播；客人即使携带泄露的 work 标志也不播工作动画；回到本地孩子后恢复跟随。
 
 ## [0.9.4] - 2026-12-29
 
