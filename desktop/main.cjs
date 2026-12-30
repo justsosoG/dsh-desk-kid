@@ -348,6 +348,20 @@ function pickAreaTarget(entry, x, y, pts, bbox, others, margin, stacked, random 
     const t = toWindow(cx, cy);
     if (ok(t, startInside)) return t;
   }
+  // Deterministic grid over the region: random sampling can miss the few valid spots in a
+  // narrow / concave hand-drawn shape, which used to leave a kid (often a guest) outside.
+  const gridTargets = () => {
+    const out = [];
+    const step = Math.max(12, Math.round(Math.min(r0.w, r0.h) / 5));
+    for (let cy = minCy; cy <= maxCy + 0.001; cy += step) {
+      for (let cx = minCx; cx <= maxCx + 0.001; cx += step) {
+        const t = toWindow(cx, cy);
+        const r = charRectAt(entry, t.tx, t.ty);
+        if (rectInsidePolygon(pts, r.x, r.y, r.w, r.h)) out.push(t);
+      }
+    }
+    return out;
+  };
   if (startInside) {
     // Concave / narrow region: try short hops around the current spot before giving up.
     for (const dist of [minMove, minMove * 0.55, minMove * 1.6]) {
@@ -358,8 +372,30 @@ function pickAreaTarget(entry, x, y, pts, bbox, others, margin, stacked, random 
         if (ok(t, true)) return t;
       }
     }
+    // Last resort while already inside: a deterministic clear spot anywhere in the region.
+    const grid = gridTargets();
+    const offset = grid.length ? Math.floor(random() * grid.length) : 0;
+    for (let i = 0; i < grid.length; i++) {
+      const t = grid[(offset + i) % grid.length];
+      if (Math.abs(t.tx - x) < 2 && Math.abs(t.ty - y) < 2) continue;
+      if (pathInsideArea(entry, x, y, t.tx, t.ty, pts) && pathIsClear(entry, x, y, t.tx, t.ty, others, margin, stacked)) return t;
+    }
+    return null;
   }
-  return null;
+  // The kid is currently outside the region: make sure they come back in. Prefer an empty
+  // spot; if every in-area spot is taken (very small region / many guests), still choose an
+  // in-area spot so nobody is left outside the fence — they can overlap for a moment until
+  // space frees up.
+  const grid = gridTargets();
+  const offset = grid.length ? Math.floor(random() * grid.length) : 0;
+  let fallback = null;
+  for (let i = 0; i < grid.length; i++) {
+    const t = grid[(offset + i) % grid.length];
+    if (Math.abs(t.tx - x) < 2 && Math.abs(t.ty - y) < 2) continue;
+    if (!fallback) fallback = t;
+    if (pathIsClear(entry, x, y, t.tx, t.ty, others, margin, stacked)) return t;
+  }
+  return fallback;
 }
 
 /** Is there anywhere in this region where the whole character fits? Used to validate a new drawing. */

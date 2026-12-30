@@ -1,6 +1,6 @@
 {
   "name": "dsh-desk-kid",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "type": "module",
   "description": "谁家小孩 (dsh-desk-kid): raise a little desktop kid in DeepSeek Harness. It lives on your screen, wanders around, visits neighbors’ computers, chats with them and with you in your configured model, has its own personality, memory and owner portrait. No dependency on dsh-pet.",
   "license": "MIT",

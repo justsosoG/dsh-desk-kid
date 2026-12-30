@@ -200,7 +200,42 @@ test('target selection inside L-shaped regions: whole kid inside, path stays ins
   assert.equal(geom.shapeFitsCharacter(entry, tiny), false);
   assert.equal(geom.pickAreaTarget(entry, insideStart.x, insideStart.y, tiny, geom.polygonBBox(tiny), [], 18, false, rng(1)), null);
   assert.equal(geom.shapeFitsCharacter(entry, L), true);
-  // Completely blocked region: no clear path → null, so the kid waits instead of pushing through.
+  // Completely blocked region: no clear path → null, so a kid already inside waits instead of pushing through.
   const blocker = { x: -1000, y: -1000, w: 3000, h: 3000 };
   assert.equal(geom.pickAreaTarget(entry, insideStart.x, insideStart.y, L, bbox, [blocker], 18, false, rng(2)), null);
+});
+
+test('narrow areas and multiple guests: deterministic fallback keeps every kid inside the region', () => {
+  const bbox = geom.polygonBBox(L);
+  const blocker = { x: -1000, y: -1000, w: 3000, h: 3000 };
+  // A narrow vertical corridor with very few whole-character spots. A constant "random"
+  // reproduces the case where random sampling misses them.
+  const narrow = [{ x: 0, y: 0 }, { x: 220, y: 0 }, { x: 220, y: 900 }, { x: 0, y: 900 }];
+  const nbbox = geom.polygonBBox(narrow);
+  const constant = () => 0.999999;
+  assert.equal(geom.shapeFitsCharacter(entry, narrow), true);
+  const insideNarrow = { x: -140, y: -200 }; // char rect 10..172 × 118..322
+  assert.equal(geom.charInsideArea(entry, insideNarrow.x, insideNarrow.y, narrow), true);
+  const localTarget = geom.pickAreaTarget(entry, insideNarrow.x, insideNarrow.y, narrow, nbbox, [], 18, false, constant);
+  assert.ok(localTarget, 'inside kid still finds a valid spot via the grid fallback');
+  assert.equal(geom.charInsideArea(entry, localTarget.tx, localTarget.ty, narrow), true);
+  // Outside kid (e.g. a guest created elsewhere): must still get an in-area target.
+  const outside = { x: 800, y: 300 };
+  assert.equal(geom.charInsideArea(entry, outside.x, outside.y, narrow), false);
+  const inTarget = geom.pickAreaTarget(entry, outside.x, outside.y, narrow, nbbox, [], 18, false, constant);
+  assert.ok(inTarget, 'outside kid finds an in-area target');
+  assert.equal(geom.charInsideArea(entry, inTarget.tx, inTarget.ty, narrow), true);
+  // Multiple guests arriving while other kids block every spot: they may overlap for a
+  // moment, but all of them must still be brought inside the fence rather than left outside.
+  const guestStarts = [{ x: 500, y: 200 }, { x: 520, y: 500 }, { x: 540, y: 800 }];
+  for (const start of guestStarts) {
+    assert.equal(geom.charInsideArea(entry, start.x, start.y, L), false);
+    const t = geom.pickAreaTarget(entry, start.x, start.y, L, bbox, [blocker], 18, false, constant);
+    assert.ok(t, 'crowded/blocked area still yields an in-area target for an outside guest');
+    assert.equal(geom.charInsideArea(entry, t.tx, t.ty, L), true);
+    assert.equal(geom.pathIsClear(entry, start.x, start.y, t.tx, t.ty, [blocker], 18, false), false, 'the fallback is the overlap-allowed path');
+  }
+  // No legal character spot at all (tiny region): there is nowhere to move inside.
+  const tiny = [{ x: 0, y: 0 }, { x: 120, y: 0 }, { x: 120, y: 120 }, { x: 0, y: 120 }];
+  assert.equal(geom.pickAreaTarget(entry, 500, 300, tiny, geom.polygonBBox(tiny), [], 18, false, rng(3)), null);
 });
